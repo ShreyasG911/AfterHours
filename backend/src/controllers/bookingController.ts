@@ -1,5 +1,9 @@
 import type { Request, Response } from 'express';
-import { bookEventTickets, getUserBookings } from '../services/bookingService';
+import {
+  bookEventTickets,
+  cancelUserBooking,
+  getUserBookings,
+} from '../services/bookingService';
 import { AppError } from '../utils/AppError';
 import { asyncHandler } from '../utils/asyncHandler';
 
@@ -24,5 +28,17 @@ export const getMyBookings = asyncHandler(async (req: Request, res: Response): P
   res.status(200).json({
     success: true,
     data: { bookings },
+  });
+});
+
+export const cancelBooking = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  if (!req.user) {
+    throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+  }
+
+  const booking = await cancelUserBooking(req.user.id, req.params.id);
+  res.status(200).json({
+    success: true,
+    data: { booking },
   });
 });

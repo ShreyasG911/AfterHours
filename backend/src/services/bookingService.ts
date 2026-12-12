@@ -177,3 +177,66 @@ export async function getUserBookings(userId: string): Promise<BookingDto[]> {
 
   return bookings.map(toBookingDto);
 }
+
+export async function cancelUserBooking(
+  userId: string,
+  bookingId: string
+): Promise<BookingDto> {
+  const existing = await Booking.findById(bookingId);
+  if (!existing) {
+    throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found');
+  }
+
+  if (existing.userId.toString() !== userId) {
+    throw new AppError(403, 'FORBIDDEN', 'You can only cancel your own bookings');
+  }
+
+  if (existing.status === 'cancelled') {
+    throw new AppError(409, 'ALREADY_CANCELLED', 'Booking has already been cancelled');
+  }
+
+  const event = await Event.findById(existing.eventId);
+  const eventStart = event ? event.dateTime : existing.eventSnapshot.dateTime;
+  const now = new Date();
+
+  if (eventStart <= now) {
+    throw new AppError(
+      400,
+      'EVENT_ALREADY_STARTED',
+      'Bookings can only be cancelled before the event starts'
+    );
+  }
+
+  return withOptionalTransaction(async (session) => {
+    const cancelled = await Booking.findOneAndUpdate(
+      { _id: bookingId, userId, status: 'confirmed' },
+      { $set: { status: 'cancelled', cancelledAt: now } },
+      { new: true, session: session ?? undefined }
+    );
+
+    if (!cancelled) {
+      throw new AppError(409, 'ALREADY_CANCELLED', 'Booking has already been cancelled');
+    }
+
+    if (event) {
+      try {
+        await Event.updateOne(
+          { _id: cancelled.eventId },
+          { $inc: { availableSeats: cancelled.tickets } },
+          session ? { session } : undefined
+        );
+      } catch (error) {
+        if (!session) {
+          await Booking.updateOne(
+            { _id: cancelled._id },
+            { $set: { status: 'confirmed', cancelledAt: null } }
+          );
+        }
+        throw error;
+      }
+    }
+
+    await cancelled.populate('eventId');
+    return toBookingDto(cancelled);
+  });
+}
