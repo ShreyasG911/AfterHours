@@ -10,6 +10,11 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/config/env": ["./src/tests/mocks/env.ts"],
+      "@/*": ["./src/*"]
+    },
     "types": ["jest", "@testing-library/jest-dom", "node"]
   },
   "include": ["src/**/*"],

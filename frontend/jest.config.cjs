@@ -7,7 +7,10 @@ module.exports = {
   moduleNameMapper: {
     '\\.(css|less|scss|sass)$': 'identity-obj-proxy',
     '\\.(svg|png|jpg|jpeg|webp)$': '<rootDir>/src/tests/mocks/fileMock.ts',
+    '^@/config/env$': '<rootDir>/src/tests/mocks/env.ts',
+    '^@/(.*)$': '<rootDir>/src/$1',
     '^.*/config/env$': '<rootDir>/src/tests/mocks/env.ts',
+    '^lucide-react$': '<rootDir>/node_modules/lucide-react/dist/cjs/lucide-react.js',
   },
   transform: {
     '^.+\\.(ts|tsx)$': [
