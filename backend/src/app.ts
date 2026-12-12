@@ -1,14 +1,18 @@
 import cors from 'cors';
 import express, { type Application, type Request, type Response } from 'express';
 import helmet from 'helmet';
+import { isDatabaseConnected } from './config/db';
+import { loadConfig } from './config/env';
+import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 
 export function createApp(): Application {
+  const config = loadConfig();
   const app = express();
 
   app.use(helmet());
   app.use(
     cors({
-      origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+      origin: config.corsOrigins,
       credentials: true,
     })
   );
@@ -20,9 +24,13 @@ export function createApp(): Application {
       data: {
         status: 'ok',
         service: 'afterhours-api',
+        database: isDatabaseConnected() ? 'connected' : 'disconnected',
       },
     });
   });
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
 
   return app;
 }
