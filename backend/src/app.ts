@@ -13,6 +13,9 @@ export function createApp(): Application {
   const config = loadConfig();
   const app = express();
 
+  // Trust Nginx / Render reverse proxy headers for rate limiting
+  app.set('trust proxy', 1);
+
   app.use(helmet());
   app.use(
     cors({
