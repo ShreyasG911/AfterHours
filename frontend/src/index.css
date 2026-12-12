@@ -1,0 +1,20 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --bg-canvas: #0b0b0c;
+  --bg-surface: #141416;
+  --bg-elevated: #1c1c20;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --text-primary: #f5f3ee;
+  --text-secondary: #a1a1aa;
+  --accent-primary: #1ed760;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+}
