@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { bookEvent } from '../controllers/bookingController';
 import {
   addSeats,
   create,
@@ -14,6 +15,7 @@ import {
   validateObjectIdParam,
   validateQuery,
 } from '../middleware/validate';
+import { bookEventSchema } from '../validators/bookingValidator';
 import {
   addSeatsSchema,
   createEventSchema,
@@ -45,6 +47,14 @@ router.post(
   validateObjectIdParam('id'),
   validateBody(addSeatsSchema),
   addSeats
+);
+
+router.post(
+  '/:id/book',
+  authenticate,
+  validateObjectIdParam('id'),
+  validateBody(bookEventSchema),
+  bookEvent
 );
 
 export default router;
