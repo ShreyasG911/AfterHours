@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { isDatabaseConnected } from './config/db';
 import { loadConfig } from './config/env';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import authRoutes from './routes/authRoutes';
 
 export function createApp(): Application {
   const config = loadConfig();
@@ -28,6 +29,8 @@ export function createApp(): Application {
       },
     });
   });
+
+  app.use('/api/auth', authRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
