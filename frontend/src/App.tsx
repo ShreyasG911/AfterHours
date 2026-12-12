@@ -3,23 +3,13 @@ import { Layout } from './components/Layout';
 import { AdminRoute, ProtectedRoute } from './components/RouteGuards';
 import { AuthProvider } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
+import { AdminPage } from './pages/AdminPage';
 import { DiscoverPage } from './pages/DiscoverPage';
 import { EventDetailsPage } from './pages/EventDetailsPage';
 import { HomePage } from './pages/HomePage';
 import { LoginPage } from './pages/LoginPage';
 import { MyTicketsPage } from './pages/MyTicketsPage';
 import { RegisterPage } from './pages/RegisterPage';
-
-function AdminPlaceholderPage() {
-  return (
-    <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8">
-      <h1 className="font-display text-3xl font-bold text-warmwhite">Admin Console</h1>
-      <p className="mt-2 text-sm text-muted">
-        Full event and booking administration controls will be completed in Phase 5.
-      </p>
-    </div>
-  );
-}
 
 export function AppRoutes() {
   return (
@@ -43,7 +33,7 @@ export function AppRoutes() {
           path="/admin"
           element={
             <AdminRoute>
-              <AdminPlaceholderPage />
+              <AdminPage />
             </AdminRoute>
           }
         />

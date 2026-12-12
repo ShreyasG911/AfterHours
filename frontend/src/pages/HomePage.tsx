@@ -5,6 +5,7 @@ import { listEventsApi, searchEventsApi } from '../api/eventsApi';
 import { EmptyState } from '../components/EmptyState';
 import { EventCard } from '../components/EventCard';
 import { EventImage } from '../components/EventImage';
+import { HorizontalRail } from '../components/HorizontalRail';
 import { EventCardSkeleton, HeroSkeleton } from '../components/Skeletons';
 import {
   CURATED_COLLECTIONS,
@@ -265,36 +266,23 @@ export function HomePage() {
       </section>
 
       {/* Trending Events Horizontal Rail */}
-      <section aria-labelledby="trending-heading" className="mx-auto max-w-7xl px-4 pt-14 sm:px-6 lg:px-8">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-accent">
-              Live Booking Velocity
-            </p>
-            <h2 id="trending-heading" className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-tight">
-              Trending Now
-            </h2>
-          </div>
-          <Link
-            to="/discover?sort=trending"
-            className="text-xs font-mono uppercase tracking-wider text-muted hover:text-accent transition-colors"
-          >
-            See chart →
-          </Link>
-        </div>
-
-        <div className="mt-6 flex gap-5 overflow-x-auto pb-3 snap-x snap-mandatory no-scrollbar">
-          {loading
-            ? Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="w-[280px] sm:w-[300px] shrink-0">
-                  <EventCardSkeleton />
-                </div>
-              ))
-            : trendingEvents.slice(0, 8).map((event, idx) => (
-                <EventCard key={event.id} event={event} variant="rail" rank={idx + 1} />
-              ))}
-        </div>
-      </section>
+      <HorizontalRail
+        headingId="trending-heading"
+        eyebrow="Live Booking Velocity"
+        title="Trending Now"
+        seeAllTo="/discover?sort=trending"
+        seeAllLabel="See chart →"
+      >
+        {loading
+          ? Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="w-[280px] sm:w-[300px] shrink-0">
+                <EventCardSkeleton />
+              </div>
+            ))
+          : trendingEvents.slice(0, 8).map((event, idx) => (
+              <EventCard key={event.id} event={event} variant="rail" rank={idx + 1} />
+            ))}
+      </HorizontalRail>
 
       {/* This Weekend Editorial Split */}
       {!loading && spotlightSet.length > 0 && (
@@ -469,30 +457,17 @@ export function HomePage() {
 
       {/* Recently Added */}
       {!loading && recentEvents.length > 0 && (
-        <section aria-labelledby="recent-heading" className="mx-auto max-w-7xl px-4 pt-16 sm:px-6 lg:px-8">
-          <div className="flex items-end justify-between gap-4">
-            <div>
-              <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-accent">
-                Fresh Drops
-              </p>
-              <h2 id="recent-heading" className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-tight">
-                Recently Added
-              </h2>
-            </div>
-            <Link
-              to="/discover?sort=recent"
-              className="text-xs font-mono uppercase tracking-wider text-muted hover:text-accent transition-colors"
-            >
-              Explore newest →
-            </Link>
-          </div>
-
-          <div className="mt-6 flex gap-5 overflow-x-auto pb-3 snap-x snap-mandatory no-scrollbar">
-            {recentEvents.slice(0, 8).map((event) => (
-              <EventCard key={event.id} event={event} variant="rail" />
-            ))}
-          </div>
-        </section>
+        <HorizontalRail
+          headingId="recent-heading"
+          eyebrow="Fresh Drops"
+          title="Recently Added"
+          seeAllTo="/discover?sort=recent"
+          seeAllLabel="Explore newest →"
+        >
+          {recentEvents.slice(0, 8).map((event) => (
+            <EventCard key={event.id} event={event} variant="rail" />
+          ))}
+        </HorizontalRail>
       )}
     </div>
   );
