@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { isDatabaseConnected } from './config/db';
 import { loadConfig } from './config/env';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import adminRoutes from './routes/adminRoutes';
 import authRoutes from './routes/authRoutes';
 import bookingRoutes from './routes/bookingRoutes';
 import eventRoutes from './routes/eventRoutes';
@@ -35,6 +36,7 @@ export function createApp(): Application {
   app.use('/api/auth', authRoutes);
   app.use('/api/events', eventRoutes);
   app.use('/api/bookings', bookingRoutes);
+  app.use('/api/admin', adminRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
