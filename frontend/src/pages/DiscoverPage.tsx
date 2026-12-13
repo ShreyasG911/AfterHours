@@ -1,6 +1,7 @@
 import { Compass, RotateCcw, Search, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { getApiErrorMessage } from '../api/client';
 import { searchEventsApi, type EventSortOption } from '../api/eventsApi';
 import { EmptyState } from '../components/EmptyState';
 import { EventCard } from '../components/EventCard';
@@ -69,9 +70,9 @@ export function DiscoverPage() {
         if (!cancelled) {
           setEvents(list);
         }
-      } catch {
+      } catch (err) {
         if (!cancelled) {
-          setError('Unable to fetch events matching those filters.');
+          setError(getApiErrorMessage(err, 'Unable to fetch events matching those filters.'));
         }
       } finally {
         if (!cancelled) {

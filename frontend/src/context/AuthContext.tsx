@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import { getMeApi, loginApi, registerApi } from '../api/authApi';
-import { TOKEN_STORAGE_KEY } from '../api/client';
+import { TOKEN_STORAGE_KEY, UNAUTHORIZED_SESSION_EVENT } from '../api/client';
 import type { User } from '../types';
 
 interface AuthContextValue {
@@ -90,6 +90,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(null);
     setUser(null);
   }, []);
+
+  useEffect(() => {
+    function handleUnauthorized() {
+      logout();
+    }
+    window.addEventListener(UNAUTHORIZED_SESSION_EVENT, handleUnauthorized);
+    return () => {
+      window.removeEventListener(UNAUTHORIZED_SESSION_EVENT, handleUnauthorized);
+    };
+  }, [logout]);
 
   return (
     <AuthContext.Provider

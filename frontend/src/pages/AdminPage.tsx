@@ -164,6 +164,13 @@ export function AdminPage() {
     try {
       const result = await verifyTicketApi(trimmed);
       setVerifiedResult({ pass: result.pass, booking: result.booking });
+      setBookings((prev) =>
+        prev.map((item) =>
+          item.id === result.booking.id
+            ? { ...item, passes: result.booking.passes }
+            : item
+        )
+      );
       setQrInput('');
       showToast(`Ticket ${result.pass.ticketId} checked in!`, 'success');
     } catch (err) {
@@ -564,15 +571,26 @@ export function AdminPage() {
                     {formatEventDate(item.bookingDate)}
                   </td>
                   <td className="px-5 py-4">
-                    {item.status === 'confirmed' ? (
-                      <span className="rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase text-accent">
-                        Confirmed
-                      </span>
-                    ) : (
-                      <span className="rounded-full border border-danger/35 bg-danger/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase text-danger">
-                        Cancelled
-                      </span>
-                    )}
+                    <div className="flex flex-col items-start gap-1">
+                      {item.status === 'confirmed' ? (
+                        <span className="rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase text-accent">
+                          Confirmed
+                        </span>
+                      ) : (
+                        <span className="rounded-full border border-danger/35 bg-danger/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase text-danger">
+                          Cancelled
+                        </span>
+                      )}
+                      {item.status === 'confirmed' &&
+                        item.passes &&
+                        item.passes.length > 0 &&
+                        item.passes.some((pass) => pass.checkedIn) && (
+                          <span className="font-mono text-[11px] text-accent">
+                            {item.passes.filter((pass) => pass.checkedIn).length}/
+                            {item.passes.length} checked in
+                          </span>
+                        )}
+                    </div>
                   </td>
                 </tr>
               ))}

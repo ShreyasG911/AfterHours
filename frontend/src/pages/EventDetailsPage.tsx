@@ -149,6 +149,13 @@ export function EventDetailsPage() {
       );
     } catch (err) {
       showToast(getApiErrorMessage(err, 'Unable to complete booking'), 'error');
+      try {
+        const refreshed = await getEventByIdApi(event.id);
+        setEvent(refreshed.event);
+        setRelatedEvents(refreshed.relatedEvents);
+      } catch {
+        // Retain prior view state if background availability refresh fails
+      }
     } finally {
       setBookingBusy(false);
     }
@@ -293,7 +300,10 @@ export function EventDetailsPage() {
                   <Users className="h-4 w-4 text-accent" aria-hidden="true" />
                   Remaining seats
                 </span>
-                <span className="font-mono font-semibold text-warmwhite tabular-nums">
+                <span
+                  data-testid="remaining-seats"
+                  className="font-mono font-semibold text-warmwhite tabular-nums"
+                >
                   {event.availableSeats}
                 </span>
               </div>

@@ -44,13 +44,13 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-white/10 bg-canvas/90 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center gap-6">
+      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 lg:gap-4 px-4 sm:px-6 lg:px-8">
+        <div className="flex items-center gap-4 lg:gap-6">
           <Link to="/" aria-label="AFTERHOURS Home" className="shrink-0">
             <BrandMark />
           </Link>
 
-          <nav aria-label="Primary" className="hidden md:flex items-center gap-5">
+          <nav aria-label="Primary" className="hidden md:flex items-center gap-3.5 lg:gap-5">
             <NavLink to="/" end className={navLinkClass}>
               Discover
             </NavLink>
@@ -104,7 +104,7 @@ export function Navbar() {
           </nav>
         </div>
 
-        <div className="hidden lg:block flex-1 max-w-xs">
+        <div className="hidden md:block flex-1 max-w-[180px] lg:max-w-xs">
           <form role="search" onSubmit={handleSearchSubmit} className="relative">
             <label htmlFor="nav-search-input" className="visually-hidden">
               Search events or venues

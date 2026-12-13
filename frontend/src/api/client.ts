@@ -3,6 +3,7 @@ import { ENV } from '@/config/env';
 import type { ApiErrorResponse } from '../types';
 
 export const TOKEN_STORAGE_KEY = 'afterhours_token';
+export const UNAUTHORIZED_SESSION_EVENT = 'afterhours:unauthorized';
 
 export const apiClient = axios.create({
   baseURL: ENV.API_URL,
@@ -19,6 +20,22 @@ apiClient.interceptors.request.use((config) => {
   }
   return config;
 });
+
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      const requestUrl = error.config?.url || '';
+      const isCredentialAttempt =
+        requestUrl.includes('/auth/login') || requestUrl.includes('/auth/register');
+      if (!isCredentialAttempt && window.localStorage.getItem(TOKEN_STORAGE_KEY)) {
+        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+        window.dispatchEvent(new CustomEvent(UNAUTHORIZED_SESSION_EVENT));
+      }
+    }
+    return Promise.reject(error);
+  }
+);
 
 export function getApiErrorMessage(
   error: unknown,
