@@ -1,10 +1,20 @@
 import mongoose, { type ClientSession } from 'mongoose';
 import { loadConfig } from '../config/env';
-import { Booking, type BookingDocument, type BookingStatus } from '../models/Booking';
+import {
+  Booking,
+  type BookingDocument,
+  type BookingStatus,
+  type EmailDeliveryInfo,
+  type TicketPass,
+} from '../models/Booking';
 import { Event, type EventDocument } from '../models/Event';
+import { User } from '../models/User';
 import { AppError } from '../utils/AppError';
 import { calculateTotalPrice } from '../utils/money';
 import { generateBookingReference } from '../utils/reference';
+import { generateTicketPasses, verifyQrPayload } from '../utils/ticketQr';
+import { sendBookingTicketsEmail } from './emailService';
+import { generateTicketPdfBuffer } from './ticketPdfService';
 
 export interface BookingEventSummary {
   id: string;
@@ -28,6 +38,8 @@ export interface BookingDto {
   status: BookingStatus;
   cancelledAt: Date | null;
   event: BookingEventSummary;
+  passes: TicketPass[];
+  emailDelivery?: EmailDeliveryInfo;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -73,6 +85,25 @@ export function toBookingDto(booking: BookingDocument): BookingDto {
     status: booking.status,
     cancelledAt: booking.cancelledAt ?? null,
     event: eventSummary,
+    passes: (booking.passes || []).map((pass) => ({
+      ticketId: pass.ticketId,
+      ticketNumber: pass.ticketNumber,
+      qrToken: pass.qrToken,
+      qrCodeDataUrl: pass.qrCodeDataUrl,
+      checkedIn: Boolean(pass.checkedIn),
+      checkedInAt: pass.checkedInAt ?? null,
+    })),
+    emailDelivery: booking.emailDelivery
+      ? {
+          status: booking.emailDelivery.status,
+          recipient: booking.emailDelivery.recipient,
+          messageId: booking.emailDelivery.messageId,
+          previewUrl: booking.emailDelivery.previewUrl,
+          attachmentCount: booking.emailDelivery.attachmentCount,
+          sentAt: booking.emailDelivery.sentAt,
+          error: booking.emailDelivery.error,
+        }
+      : undefined,
     createdAt: booking.createdAt,
     updatedAt: booking.updatedAt,
   };
@@ -105,7 +136,7 @@ export async function bookEventTickets(
 ): Promise<BookingDto> {
   const now = new Date();
 
-  return withOptionalTransaction(async (session) => {
+  const bookingDto = await withOptionalTransaction(async (session) => {
     const updatedEvent = await Event.findOneAndUpdate(
       {
         _id: eventId,
@@ -133,12 +164,19 @@ export async function bookEventTickets(
 
     const ticketPriceAtBooking = updatedEvent.ticketPrice;
     const totalPrice = calculateTotalPrice(ticketPriceAtBooking, tickets);
+    const bookingReference = generateBookingReference();
 
     try {
+      const passes = await generateTicketPasses(
+        tickets,
+        bookingReference,
+        updatedEvent._id.toString()
+      );
+
       const [created] = await Booking.create(
         [
           {
-            bookingReference: generateBookingReference(),
+            bookingReference,
             userId,
             eventId: updatedEvent._id,
             tickets,
@@ -154,6 +192,7 @@ export async function bookEventTickets(
               dateTime: updatedEvent.dateTime,
               coverImage: updatedEvent.coverImage,
             },
+            passes,
           },
         ],
         session ? { session } : undefined
@@ -168,6 +207,24 @@ export async function bookEventTickets(
       throw error;
     }
   });
+
+  // Dispatch ticket confirmation email outside the seat transaction so SMTP never blocks or fails bookings
+  const user = await User.findById(userId);
+  if (user) {
+    const emailDelivery = await sendBookingTicketsEmail({
+      recipientName: user.name,
+      recipientEmail: user.email,
+      booking: bookingDto,
+    });
+
+    await Booking.updateOne({ _id: bookingDto.id }, { $set: { emailDelivery } });
+    return {
+      ...bookingDto,
+      emailDelivery,
+    };
+  }
+
+  return bookingDto;
 }
 
 export async function getUserBookings(userId: string): Promise<BookingDto[]> {
@@ -239,4 +296,122 @@ export async function cancelUserBooking(
     await cancelled.populate('eventId');
     return toBookingDto(cancelled);
   });
+}
+
+async function loadOwnedBooking(userId: string, bookingId: string) {
+  const booking = await Booking.findById(bookingId).populate('eventId');
+  if (!booking) {
+    throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found');
+  }
+  if (booking.userId.toString() !== userId) {
+    throw new AppError(403, 'FORBIDDEN', 'You can only access your own bookings');
+  }
+  return booking;
+}
+
+export async function generateBookingPdfForUser(
+  userId: string,
+  bookingId: string
+): Promise<{ filename: string; buffer: Buffer }> {
+  const booking = await loadOwnedBooking(userId, bookingId);
+  const user = await User.findById(userId);
+  const dto = toBookingDto(booking);
+  const buffer = await generateTicketPdfBuffer(dto, user?.name || 'Ticket Holder');
+
+  return {
+    filename: `afterhours-tickets-${dto.bookingReference}.pdf`,
+    buffer,
+  };
+}
+
+export async function resendBookingEmailForUser(
+  userId: string,
+  bookingId: string
+): Promise<EmailDeliveryInfo> {
+  const booking = await loadOwnedBooking(userId, bookingId);
+  if (booking.status === 'cancelled') {
+    throw new AppError(409, 'BOOKING_CANCELLED', 'Cannot resend tickets for a cancelled booking');
+  }
+
+  const user = await User.findById(userId);
+  if (!user) {
+    throw new AppError(404, 'USER_NOT_FOUND', 'User account not found');
+  }
+
+  const dto = toBookingDto(booking);
+  const emailDelivery = await sendBookingTicketsEmail({
+    recipientName: user.name,
+    recipientEmail: user.email,
+    booking: dto,
+  });
+
+  await Booking.updateOne({ _id: booking._id }, { $set: { emailDelivery } });
+  return emailDelivery;
+}
+
+export async function verifyAndCheckInTicket(qrPayload: string): Promise<{
+  valid: boolean;
+  pass: TicketPass;
+  booking: BookingDto;
+}> {
+  const { ticketId } = verifyQrPayload(qrPayload);
+
+  const existing = await Booking.findOne({ 'passes.ticketId': ticketId }).populate('eventId');
+  if (!existing) {
+    throw new AppError(404, 'TICKET_NOT_FOUND', 'No ticket found for this QR code or ID');
+  }
+
+  if (existing.status === 'cancelled') {
+    throw new AppError(
+      409,
+      'TICKET_CANCELLED',
+      'This ticket belongs to a cancelled booking and is not valid for entry'
+    );
+  }
+
+  const matchingPass = existing.passes.find((p) => p.ticketId === ticketId);
+  if (!matchingPass) {
+    throw new AppError(404, 'TICKET_NOT_FOUND', 'Ticket pass record not found');
+  }
+
+  if (matchingPass.checkedIn) {
+    throw new AppError(
+      409,
+      'ALREADY_CHECKED_IN',
+      `Ticket ${ticketId} was already checked in`
+    );
+  }
+
+  const now = new Date();
+  const updated = await Booking.findOneAndUpdate(
+    {
+      _id: existing._id,
+      status: 'confirmed',
+      passes: { $elemMatch: { ticketId, checkedIn: false } },
+    },
+    {
+      $set: {
+        'passes.$.checkedIn': true,
+        'passes.$.checkedInAt': now,
+      },
+    },
+    { new: true }
+  ).populate('eventId');
+
+  if (!updated) {
+    throw new AppError(
+      409,
+      'ALREADY_CHECKED_IN',
+      `Ticket ${ticketId} was already checked in`
+    );
+  }
+
+  const dto = toBookingDto(updated);
+  const checkedInPass = dto.passes.find((p) => p.ticketId === ticketId)!;
+
+  return {
+    valid: true,
+    pass: checkedInPass,
+    booking: dto,
+  };
 }

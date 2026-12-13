@@ -2,7 +2,9 @@ import type { Request, Response } from 'express';
 import {
   bookEventTickets,
   cancelUserBooking,
+  generateBookingPdfForUser,
   getUserBookings,
+  resendBookingEmailForUser,
 } from '../services/bookingService';
 import { AppError } from '../utils/AppError';
 import { asyncHandler } from '../utils/asyncHandler';
@@ -42,3 +44,30 @@ export const cancelBooking = asyncHandler(async (req: Request, res: Response): P
     data: { booking },
   });
 });
+
+export const downloadTicketPdf = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
+    if (!req.user) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+    }
+
+    const { filename, buffer } = await generateBookingPdfForUser(req.user.id, req.params.id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.status(200).send(buffer);
+  }
+);
+
+export const resendTicketEmail = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
+    if (!req.user) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+    }
+
+    const emailDelivery = await resendBookingEmailForUser(req.user.id, req.params.id);
+    res.status(200).json({
+      success: true,
+      data: { emailDelivery },
+    });
+  }
+);

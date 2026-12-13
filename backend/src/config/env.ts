@@ -10,6 +10,15 @@ export interface AppConfig {
   jwtSecret: string;
   jwtExpiresIn: string;
   corsOrigins: string[];
+  smtp: {
+    host?: string;
+    port: number;
+    secure: boolean;
+    user?: string;
+    pass?: string;
+    from: string;
+    ethereal: boolean;
+  };
 }
 
 function resolveNodeEnv(): 'development' | 'test' | 'production' {
@@ -54,5 +63,16 @@ export function loadConfig(): AppConfig {
     jwtSecret,
     jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
     corsOrigins,
+    smtp: {
+      host: process.env.SMTP_HOST?.trim() || undefined,
+      port: Number(process.env.SMTP_PORT) || 587,
+      secure: process.env.SMTP_SECURE === 'true',
+      user: process.env.SMTP_USER?.trim() || undefined,
+      pass: process.env.SMTP_PASS?.trim() || undefined,
+      from:
+        process.env.SMTP_FROM?.trim() ||
+        'AFTERHOURS Tickets <tickets@afterhours.local>',
+      ethereal: process.env.SMTP_ETHEREAL === 'true',
+    },
   };
 }

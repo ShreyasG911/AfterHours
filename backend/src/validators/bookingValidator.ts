@@ -10,4 +10,12 @@ export const bookEventSchema = z.object({
     .min(1, 'Ticket quantity must be at least 1'),
 });
 
+export const verifyTicketSchema = z.object({
+  qrPayload: z
+    .string({ required_error: 'qrPayload is required' })
+    .trim()
+    .min(1, 'QR payload or Ticket UUID is required'),
+});
+
 export type BookEventInput = z.infer<typeof bookEventSchema>;
+export type VerifyTicketInput = z.infer<typeof verifyTicketSchema>;

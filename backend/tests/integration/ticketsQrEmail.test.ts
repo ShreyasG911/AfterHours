@@ -115,15 +115,15 @@ describe('Unique Ticket UUIDs, QR Codes, PDF & Email Attachments (TDD)', () => {
     const attachments = mailOptions.attachments || [];
     expect(attachments).toHaveLength(3); // 1 PDF + 2 unique QR PNGs
 
-    const pdfAttachment = attachments.find((a: { filename?: string }) =>
-      a.filename?.endsWith('.pdf')
+    const pdfAttachment = attachments.find(
+      (a) => typeof a.filename === 'string' && a.filename.endsWith('.pdf')
     );
     expect(pdfAttachment).toBeDefined();
     expect(Buffer.isBuffer(pdfAttachment?.content)).toBe(true);
     expect((pdfAttachment?.content as Buffer).subarray(0, 4).toString('utf8')).toBe('%PDF');
 
-    const pngAttachments = attachments.filter((a: { filename?: string }) =>
-      a.filename?.endsWith('.png')
+    const pngAttachments = attachments.filter(
+      (a) => typeof a.filename === 'string' && a.filename.endsWith('.png')
     );
     expect(pngAttachments).toHaveLength(2);
     for (const png of pngAttachments) {

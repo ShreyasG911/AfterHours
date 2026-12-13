@@ -1,6 +1,7 @@
 import mongoose, { type Document, Schema } from 'mongoose';
 
 export type BookingStatus = 'confirmed' | 'cancelled';
+export type EmailDeliveryStatus = 'sent' | 'preview' | 'failed' | 'pending';
 
 export interface EventSnapshot {
   eventCode: string;
@@ -9,6 +10,25 @@ export interface EventSnapshot {
   category: string;
   dateTime: Date;
   coverImage: string;
+}
+
+export interface TicketPass {
+  ticketId: string;
+  ticketNumber: number;
+  qrToken: string;
+  qrCodeDataUrl: string;
+  checkedIn: boolean;
+  checkedInAt?: Date | null;
+}
+
+export interface EmailDeliveryInfo {
+  status: EmailDeliveryStatus;
+  recipient: string;
+  messageId?: string;
+  previewUrl?: string;
+  attachmentCount: number;
+  sentAt?: Date;
+  error?: string;
 }
 
 export interface IBooking {
@@ -22,6 +42,8 @@ export interface IBooking {
   status: BookingStatus;
   cancelledAt?: Date | null;
   eventSnapshot: EventSnapshot;
+  passes: TicketPass[];
+  emailDelivery?: EmailDeliveryInfo;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -36,6 +58,35 @@ const eventSnapshotSchema = new Schema<EventSnapshot>(
     category: { type: String, required: true },
     dateTime: { type: Date, required: true },
     coverImage: { type: String, required: true },
+  },
+  { _id: false }
+);
+
+const ticketPassSchema = new Schema<TicketPass>(
+  {
+    ticketId: { type: String, required: true },
+    ticketNumber: { type: Number, required: true, min: 1 },
+    qrToken: { type: String, required: true },
+    qrCodeDataUrl: { type: String, required: true },
+    checkedIn: { type: Boolean, default: false, required: true },
+    checkedInAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
+const emailDeliverySchema = new Schema<EmailDeliveryInfo>(
+  {
+    status: {
+      type: String,
+      enum: ['sent', 'preview', 'failed', 'pending'],
+      default: 'pending',
+    },
+    recipient: { type: String, default: '' },
+    messageId: { type: String },
+    previewUrl: { type: String },
+    attachmentCount: { type: Number, default: 0 },
+    sentAt: { type: Date },
+    error: { type: String },
   },
   { _id: false }
 );
@@ -93,6 +144,14 @@ const bookingSchema = new Schema<BookingDocument>(
       type: eventSnapshotSchema,
       required: true,
     },
+    passes: {
+      type: [ticketPassSchema],
+      default: [],
+    },
+    emailDelivery: {
+      type: emailDeliverySchema,
+      default: undefined,
+    },
   },
   {
     timestamps: true,
@@ -101,5 +160,6 @@ const bookingSchema = new Schema<BookingDocument>(
 
 bookingSchema.index({ userId: 1, bookingDate: -1 });
 bookingSchema.index({ eventId: 1, status: 1 });
+bookingSchema.index({ 'passes.ticketId': 1 }, { unique: true, sparse: true });
 
 export const Booking = mongoose.model<BookingDocument>('Booking', bookingSchema);

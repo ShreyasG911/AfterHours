@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import type { BookingStatus } from '../models/Booking';
 import { getAdminOverview, listAllBookings } from '../services/adminService';
+import { verifyAndCheckInTicket } from '../services/bookingService';
 import { asyncHandler } from '../utils/asyncHandler';
 
 export const overview = asyncHandler(async (_req: Request, res: Response): Promise<void> => {
@@ -22,5 +23,13 @@ export const bookings = asyncHandler(async (req: Request, res: Response): Promis
   res.status(200).json({
     success: true,
     data: { bookings: list },
+  });
+});
+
+export const verifyTicket = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const result = await verifyAndCheckInTicket(req.body.qrPayload);
+  res.status(200).json({
+    success: true,
+    data: result,
   });
 });
