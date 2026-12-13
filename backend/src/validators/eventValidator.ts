@@ -14,6 +14,10 @@ const optionalDateString = z.preprocess(
 const categoryEnum = z.enum(EVENT_CATEGORIES);
 const moodEnum = z.enum(EVENT_MOODS);
 
+const safeDateTimeInput = z
+  .union([z.string().trim().min(1, 'Event date and time is required'), z.date()])
+  .pipe(z.coerce.date({ invalid_type_error: 'Invalid event date and time' }));
+
 export const createEventSchema = z
   .object({
     eventCode: z
@@ -40,7 +44,7 @@ export const createEventSchema = z
     city: z.string().trim().max(100).optional().default(''),
     category: categoryEnum,
     moods: z.array(moodEnum).optional().default([]),
-    dateTime: z.coerce.date({ required_error: 'Event date and time is required' }),
+    dateTime: safeDateTimeInput,
     ticketPrice: z
       .number({ required_error: 'Ticket price is required' })
       .finite('Ticket price must be a finite number')
@@ -87,10 +91,16 @@ export const updateEventSchema = z
     city: z.string().trim().max(100).optional(),
     category: categoryEnum.optional(),
     moods: z.array(moodEnum).optional(),
-    dateTime: z.coerce.date().optional(),
-    ticketPrice: z.number().finite().min(0).optional(),
-    totalSeats: z.number().int().min(1).optional(),
-    availableSeats: z.number().int().min(0).optional(),
+    dateTime: safeDateTimeInput.optional(),
+    ticketPrice: z.number().finite('Ticket price must be a finite number').min(0).optional(),
+    totalSeats: z.number().int('Total seats must be a whole number').min(1).optional(),
+    availableSeats: z
+      .unknown()
+      .optional()
+      .refine(
+        (value) => value === undefined,
+        'availableSeats is managed automatically; update totalSeats or use add-seats'
+      ),
     coverImage: z
       .string()
       .trim()
@@ -103,12 +113,9 @@ export const updateEventSchema = z
   })
   .refine(
     (data) =>
-      data.totalSeats === undefined ||
-      data.availableSeats === undefined ||
-      data.availableSeats <= data.totalSeats,
+      Object.entries(data).some(([key, value]) => key !== 'availableSeats' && value !== undefined),
     {
-      message: 'Available seats cannot exceed total seats',
-      path: ['availableSeats'],
+      message: 'At least one event field must be provided for update',
     }
   );
 

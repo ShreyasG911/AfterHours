@@ -1,5 +1,3 @@
-import mongoose, { type ClientSession } from 'mongoose';
-import { loadConfig } from '../config/env';
 import {
   Booking,
   type BookingDocument,
@@ -13,6 +11,7 @@ import { AppError } from '../utils/AppError';
 import { calculateTotalPrice } from '../utils/money';
 import { generateBookingReference } from '../utils/reference';
 import { generateTicketPasses, verifyQrPayload } from '../utils/ticketQr';
+import { withOptionalTransaction } from '../utils/transaction';
 import { sendBookingTicketsEmail } from './emailService';
 import { generateTicketPdfBuffer } from './ticketPdfService';
 
@@ -48,9 +47,12 @@ function isPopulatedEvent(value: unknown): value is EventDocument {
   return Boolean(value && typeof value === 'object' && 'name' in value && 'eventCode' in value);
 }
 
-export function toBookingDto(booking: BookingDocument): BookingDto {
+export function toBookingDto(
+  booking: BookingDocument,
+  eventOverride?: EventDocument | null
+): BookingDto {
   const rawEvent = booking.eventId as unknown;
-  const populated = isPopulatedEvent(rawEvent) ? rawEvent : null;
+  const populated = eventOverride ?? (isPopulatedEvent(rawEvent) ? rawEvent : null);
   const eventId = populated ? populated._id.toString() : String(booking.eventId);
 
   const eventSummary: BookingEventSummary = populated
@@ -88,8 +90,8 @@ export function toBookingDto(booking: BookingDocument): BookingDto {
     passes: (booking.passes || []).map((pass) => ({
       ticketId: pass.ticketId,
       ticketNumber: pass.ticketNumber,
-      qrToken: pass.qrToken,
-      qrCodeDataUrl: pass.qrCodeDataUrl,
+      qrToken: pass.qrToken ?? '',
+      qrCodeDataUrl: pass.qrCodeDataUrl ?? '',
       checkedIn: Boolean(pass.checkedIn),
       checkedInAt: pass.checkedInAt ?? null,
     })),
@@ -109,25 +111,7 @@ export function toBookingDto(booking: BookingDocument): BookingDto {
   };
 }
 
-export async function withOptionalTransaction<T>(
-  work: (session: ClientSession | null) => Promise<T>
-): Promise<T> {
-  const { mongodbTransactions } = loadConfig();
-  if (!mongodbTransactions) {
-    return work(null);
-  }
-
-  const session = await mongoose.startSession();
-  try {
-    let result!: T;
-    await session.withTransaction(async () => {
-      result = await work(session);
-    });
-    return result;
-  } finally {
-    await session.endSession();
-  }
-}
+export { withOptionalTransaction };
 
 export async function bookEventTickets(
   userId: string,
@@ -198,8 +182,7 @@ export async function bookEventTickets(
         session ? { session } : undefined
       );
 
-      await created.populate('eventId');
-      return toBookingDto(created);
+      return toBookingDto(created, updatedEvent);
     } catch (error) {
       if (!session) {
         await Event.updateOne({ _id: updatedEvent._id }, { $inc: { availableSeats: tickets } });
@@ -232,39 +215,39 @@ export async function getUserBookings(userId: string): Promise<BookingDto[]> {
     .populate('eventId')
     .sort({ bookingDate: -1, createdAt: -1 });
 
-  return bookings.map(toBookingDto);
+  return bookings.map((booking) => toBookingDto(booking));
 }
 
 export async function cancelUserBooking(
   userId: string,
   bookingId: string
 ): Promise<BookingDto> {
-  const existing = await Booking.findById(bookingId);
-  if (!existing) {
-    throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found');
-  }
-
-  if (existing.userId.toString() !== userId) {
-    throw new AppError(403, 'FORBIDDEN', 'You can only cancel your own bookings');
-  }
-
-  if (existing.status === 'cancelled') {
-    throw new AppError(409, 'ALREADY_CANCELLED', 'Booking has already been cancelled');
-  }
-
-  const event = await Event.findById(existing.eventId);
-  const eventStart = event ? event.dateTime : existing.eventSnapshot.dateTime;
-  const now = new Date();
-
-  if (eventStart <= now) {
-    throw new AppError(
-      400,
-      'EVENT_ALREADY_STARTED',
-      'Bookings can only be cancelled before the event starts'
-    );
-  }
-
   return withOptionalTransaction(async (session) => {
+    const existing = await Booking.findById(bookingId).session(session ?? null);
+    if (!existing) {
+      throw new AppError(404, 'BOOKING_NOT_FOUND', 'Booking not found');
+    }
+
+    if (existing.userId.toString() !== userId) {
+      throw new AppError(403, 'FORBIDDEN', 'You can only cancel your own bookings');
+    }
+
+    if (existing.status === 'cancelled') {
+      throw new AppError(409, 'ALREADY_CANCELLED', 'Booking has already been cancelled');
+    }
+
+    const event = await Event.findById(existing.eventId).session(session ?? null);
+    const eventStart = event ? event.dateTime : existing.eventSnapshot.dateTime;
+    const now = new Date();
+
+    if (eventStart <= now) {
+      throw new AppError(
+        400,
+        'EVENT_ALREADY_STARTED',
+        'Bookings can only be cancelled before the event starts'
+      );
+    }
+
     const cancelled = await Booking.findOneAndUpdate(
       { _id: bookingId, userId, status: 'confirmed' },
       { $set: { status: 'cancelled', cancelledAt: now } },
@@ -285,7 +268,7 @@ export async function cancelUserBooking(
       } catch (error) {
         if (!session) {
           await Booking.updateOne(
-            { _id: cancelled._id },
+            { _id: cancelled._id, status: 'cancelled' },
             { $set: { status: 'confirmed', cancelledAt: null } }
           );
         }
@@ -293,8 +276,7 @@ export async function cancelUserBooking(
       }
     }
 
-    await cancelled.populate('eventId');
-    return toBookingDto(cancelled);
+    return toBookingDto(cancelled, event);
   });
 }
 

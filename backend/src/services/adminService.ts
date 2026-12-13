@@ -15,7 +15,13 @@ export interface AdminOverview {
   grossRevenue: number;
 }
 
-export interface AdminBookingDto extends BookingDto {
+export interface AdminBookingDto extends Omit<BookingDto, 'passes'> {
+  passes: Array<{
+    ticketId: string;
+    ticketNumber: number;
+    checkedIn: boolean;
+    checkedInAt?: Date | null;
+  }>;
   user: {
     id: string;
     name: string;
@@ -88,6 +94,7 @@ export async function listAllBookings(filters?: {
   }
 
   const bookings = await Booking.find(query)
+    .select('-passes.qrCodeDataUrl -passes.qrToken')
     .populate('eventId')
     .populate('userId', 'name email role')
     .sort({ bookingDate: -1, createdAt: -1 });
@@ -95,9 +102,16 @@ export async function listAllBookings(filters?: {
   return bookings.map((booking) => {
     const rawUser = booking.userId as unknown;
     const populatedUser = isPopulatedUser(rawUser) ? rawUser : null;
+    const baseDto = toBookingDto(booking);
 
     return {
-      ...toBookingDto(booking),
+      ...baseDto,
+      passes: baseDto.passes.map(({ ticketId, ticketNumber, checkedIn, checkedInAt }) => ({
+        ticketId,
+        ticketNumber,
+        checkedIn,
+        checkedInAt: checkedInAt ?? null,
+      })),
       user: populatedUser
         ? {
             id: populatedUser._id.toString(),

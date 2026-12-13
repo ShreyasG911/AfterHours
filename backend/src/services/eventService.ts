@@ -1,4 +1,4 @@
-import type { FilterQuery, SortOrder } from 'mongoose';
+import type { ClientSession, FilterQuery, SortOrder } from 'mongoose';
 import { Booking } from '../models/Booking';
 import {
   Event,
@@ -9,6 +9,7 @@ import {
   toEventDto,
 } from '../models/Event';
 import { AppError } from '../utils/AppError';
+import { withOptionalTransaction } from '../utils/transaction';
 import type {
   CreateEventInput,
   SearchEventsQuery,
@@ -20,14 +21,15 @@ function escapeRegex(value: string): string {
 }
 
 export async function getTicketsSoldMap(
-  events: EventDocument[]
+  events: EventDocument[],
+  session?: ClientSession | null
 ): Promise<Map<string, number>> {
   if (events.length === 0) {
     return new Map();
   }
 
   const eventIds = events.map((event) => event._id);
-  const aggregated = await Booking.aggregate<{ _id: unknown; total: number }>([
+  const pipeline = Booking.aggregate<{ _id: unknown; total: number }>([
     {
       $match: {
         eventId: { $in: eventIds },
@@ -42,6 +44,12 @@ export async function getTicketsSoldMap(
     },
   ]);
 
+  if (session) {
+    pipeline.session(session);
+  }
+
+  const aggregated = await pipeline;
+
   const map = new Map<string, number>();
   for (const row of aggregated) {
     map.set(String(row._id), row.total);
@@ -49,8 +57,11 @@ export async function getTicketsSoldMap(
   return map;
 }
 
-async function enrichEventsWithSoldCount(events: EventDocument[]): Promise<EventDto[]> {
-  const soldMap = await getTicketsSoldMap(events);
+async function enrichEventsWithSoldCount(
+  events: EventDocument[],
+  session?: ClientSession | null
+): Promise<EventDto[]> {
+  const soldMap = await getTicketsSoldMap(events, session);
   return events.map((event) => toEventDto(event, soldMap.get(event._id.toString()) || 0));
 }
 
@@ -260,65 +271,186 @@ export async function getEventDetails(eventId: string): Promise<{
   return { event: eventDto, relatedEvents };
 }
 
+const MAX_CAPACITY_CAS_RETRIES = 3;
+
+function pickEventMetadataUpdates(input: UpdateEventInput): Record<string, unknown> {
+  const metadata: Record<string, unknown> = {};
+  if (input.eventCode !== undefined) metadata.eventCode = input.eventCode;
+  if (input.name !== undefined) metadata.name = input.name;
+  if (input.description !== undefined) metadata.description = input.description;
+  if (input.venue !== undefined) metadata.venue = input.venue;
+  if (input.city !== undefined) metadata.city = input.city;
+  if (input.category !== undefined) metadata.category = input.category;
+  if (input.moods !== undefined) metadata.moods = input.moods;
+  if (input.dateTime !== undefined) metadata.dateTime = input.dateTime;
+  if (input.ticketPrice !== undefined) metadata.ticketPrice = input.ticketPrice;
+  if (input.coverImage !== undefined) metadata.coverImage = input.coverImage;
+  if (input.featured !== undefined) metadata.featured = input.featured;
+  return metadata;
+}
+
+async function getConfirmedBookedCount(
+  eventId: EventDocument['_id'],
+  session: ClientSession | null
+): Promise<number> {
+  const agg = Booking.aggregate<{ _id: null; booked: number }>([
+    { $match: { eventId, status: 'confirmed' } },
+    { $group: { _id: null, booked: { $sum: '$tickets' } } },
+  ]);
+  if (session) {
+    agg.session(session);
+  }
+  const rows = await agg;
+  return rows[0]?.booked || 0;
+}
+
 export async function updateEvent(
   eventId: string,
   input: UpdateEventInput
 ): Promise<EventDto> {
-  const existing = await Event.findById(eventId);
-  if (!existing) {
-    throw new AppError(404, 'EVENT_NOT_FOUND', 'Event not found');
+  if (
+    'availableSeats' in (input as Record<string, unknown>) &&
+    (input as Record<string, unknown>).availableSeats !== undefined
+  ) {
+    throw new AppError(
+      400,
+      'INVALID_SEAT_CAPACITY',
+      'availableSeats is managed automatically; update totalSeats or use add-seats'
+    );
   }
 
-  if (input.eventCode && input.eventCode !== existing.eventCode) {
-    const duplicate = await Event.findOne({
-      eventCode: input.eventCode,
-      _id: { $ne: existing._id },
-    });
-    if (duplicate) {
-      throw new AppError(409, 'DUPLICATE_EVENT_CODE', 'An event with this code already exists');
+  return withOptionalTransaction(async (session) => {
+    if (input.eventCode) {
+      const duplicate = await Event.findOne({
+        eventCode: input.eventCode,
+        _id: { $ne: eventId },
+      }).session(session ?? null);
+      if (duplicate) {
+        throw new AppError(409, 'DUPLICATE_EVENT_CODE', 'An event with this code already exists');
+      }
     }
-  }
 
-  const allocatedSeats = existing.totalSeats - existing.availableSeats;
-  const nextTotalSeats = input.totalSeats ?? existing.totalSeats;
+    const metadata = pickEventMetadataUpdates(input);
 
-  if (nextTotalSeats < allocatedSeats) {
+    // Pure metadata update leaves seat counters untouched so concurrent bookings never lose decrements
+    if (input.totalSeats === undefined) {
+      if (Object.keys(metadata).length === 0) {
+        throw new AppError(400, 'EMPTY_UPDATE', 'At least one event field must be provided for update');
+      }
+
+      const updated = await Event.findByIdAndUpdate(
+        eventId,
+        { $set: metadata },
+        { new: true, runValidators: true, session: session ?? undefined }
+      );
+      if (!updated) {
+        throw new AppError(404, 'EVENT_NOT_FOUND', 'Event not found');
+      }
+      const [dto] = await enrichEventsWithSoldCount([updated], session);
+      return dto;
+    }
+
+    const requestedTotalSeats = input.totalSeats;
+
+    for (let attempt = 0; attempt < MAX_CAPACITY_CAS_RETRIES; attempt += 1) {
+      const existing = await Event.findById(eventId).session(session ?? null);
+      if (!existing) {
+        throw new AppError(404, 'EVENT_NOT_FOUND', 'Event not found');
+      }
+
+      const confirmedBooked = await getConfirmedBookedCount(existing._id, session);
+      const allocatedSeats = Math.max(confirmedBooked, existing.totalSeats - existing.availableSeats);
+
+      if (requestedTotalSeats < allocatedSeats) {
+        throw new AppError(
+          400,
+          'INVALID_SEAT_CAPACITY',
+          `Total seats cannot be lower than tickets already booked (${allocatedSeats})`
+        );
+      }
+
+      const seatDelta = requestedTotalSeats - existing.totalSeats;
+      if (seatDelta === 0) {
+        if (Object.keys(metadata).length === 0) {
+          const [dto] = await enrichEventsWithSoldCount([existing], session);
+          return dto;
+        }
+
+        const updated = await Event.findOneAndUpdate(
+          { _id: eventId, totalSeats: existing.totalSeats },
+          { $set: metadata },
+          { new: true, runValidators: true, session: session ?? undefined }
+        );
+        if (updated) {
+          const [dto] = await enrichEventsWithSoldCount([updated], session);
+          return dto;
+        }
+        continue;
+      }
+
+      const filter: FilterQuery<EventDocument> = {
+        _id: eventId,
+        totalSeats: existing.totalSeats,
+      };
+      if (seatDelta < 0) {
+        filter.availableSeats = { $gte: Math.abs(seatDelta) };
+      }
+
+      const updateDoc: Record<string, unknown> = {
+        $inc: {
+          totalSeats: seatDelta,
+          availableSeats: seatDelta,
+        },
+      };
+      if (Object.keys(metadata).length > 0) {
+        updateDoc.$set = metadata;
+      }
+
+      const updated = await Event.findOneAndUpdate(filter, updateDoc, {
+        new: true,
+        runValidators: true,
+        session: session ?? undefined,
+      });
+
+      if (updated) {
+        const [dto] = await enrichEventsWithSoldCount([updated], session);
+        return dto;
+      }
+
+      const latest = await Event.findById(eventId).session(session ?? null);
+      if (!latest) {
+        throw new AppError(404, 'EVENT_NOT_FOUND', 'Event not found');
+      }
+      const latestBooked = latest.totalSeats - latest.availableSeats;
+      if (requestedTotalSeats < latestBooked) {
+        throw new AppError(
+          400,
+          'INVALID_SEAT_CAPACITY',
+          `Total seats cannot be lower than tickets already booked (${latestBooked})`
+        );
+      }
+    }
+
     throw new AppError(
-      400,
-      'INVALID_SEAT_CAPACITY',
-      `Total seats cannot be lower than tickets already booked (${allocatedSeats})`
+      409,
+      'EVENT_UPDATE_CONFLICT',
+      'Event capacity was modified concurrently; please retry'
     );
-  }
-
-  const nextAvailableSeats =
-    input.availableSeats !== undefined
-      ? input.availableSeats
-      : input.totalSeats !== undefined
-        ? nextTotalSeats - allocatedSeats
-        : existing.availableSeats;
-
-  if (nextAvailableSeats > nextTotalSeats) {
-    throw new AppError(
-      400,
-      'INVALID_SEAT_CAPACITY',
-      'Available seats cannot exceed total seats'
-    );
-  }
-
-  Object.assign(existing, input, {
-    totalSeats: nextTotalSeats,
-    availableSeats: nextAvailableSeats,
   });
-
-  await existing.save();
-  const [dto] = await enrichEventsWithSoldCount([existing]);
-  return dto;
 }
 
 export async function addSeatsToEvent(
   eventId: string,
   additionalSeats: number
 ): Promise<EventDto> {
+  if (!Number.isInteger(additionalSeats) || additionalSeats < 1) {
+    throw new AppError(
+      400,
+      'INVALID_SEAT_ADDITION',
+      'additionalSeats must be a whole number of at least 1'
+    );
+  }
+
   const updated = await Event.findByIdAndUpdate(
     eventId,
     { $inc: { totalSeats: additionalSeats, availableSeats: additionalSeats } },
