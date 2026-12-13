@@ -26,7 +26,8 @@ AFTERHOURS is a production-grade full-stack Event Discovery and Ticket Booking p
   - JWT-based authentication, `bcryptjs` password hashing, accessible client + server validation, password visibility toggle, and redirect-back flows.
 - **Digital Ticket Wallet (`/my-tickets`)**:
   - Tabbed views for *Upcoming*, *Past*, and *Cancelled* bookings.
-  - Perforated digital ticket stub with `bookingReference`, preserved `ticketPriceAtBooking`, and a deterministic geometric visual identifier (explicitly marked as a decorative pass identifier, not a scannable entry credential).
+  - Perforated digital ticket stub with `bookingReference`, preserved `ticketPriceAtBooking`, and **per-ticket individual passes**: each ticket receives a unique UUID v4 (`uuid`) and a unique HMAC-signed scannable QR code (`qrcode`).
+  - Automatic booking confirmation email (`nodemailer`) attaching a printable multi-pass PDF e-ticket (`pdfkit`) plus individual QR code PNG files (with one-click **Download PDF E-Tickets** and **Resend Ticket Email** controls).
   - Pre-event cancellation with native `<dialog>` confirmation and automatic seat restoration.
 
 ### Admin Operations Console (`/admin`)
@@ -34,13 +35,14 @@ AFTERHOURS is a production-grade full-stack Event Discovery and Ticket Booking p
 - Live KPI overview (`totalEvents`, `upcomingEvents`, `totalBookings`, `cancelledBookings`, `ticketsSold`, `totalAvailableSeats`, `grossRevenue`).
 - Create, edit, and delete events, plus atomic **Add Seats** capacity expansion.
 - **Bookings Ledger** displaying customer bookings across events with status filtering.
+- **Ticket Check-In Scanner**: Validates signed QR payloads or unique Ticket UUIDs in real time, preventing cancelled-ticket entry and duplicate check-ins.
 
 ---
 
 ## 2. Technology Stack
 
 - **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, React Router v6, Axios, Lucide React
-- **Backend**: Node.js, Express.js, TypeScript, MongoDB, Mongoose, Zod, JSON Web Tokens (`jsonwebtoken`), `bcryptjs`, Helmet, CORS, `express-rate-limit`
+- **Backend**: Node.js, Express.js, TypeScript, MongoDB, Mongoose, Zod, JSON Web Tokens (`jsonwebtoken`), `bcryptjs`, `uuid`, `qrcode`, `pdfkit`, `nodemailer`, Helmet, CORS, `express-rate-limit`
 - **Testing**: Jest, Supertest, `mongodb-memory-server`, React Testing Library, `@testing-library/user-event`, `jest-environment-jsdom`
 - **Containerization**: Docker multi-stage builds, Nginx (static SPA serving + `/api/` reverse proxy), Docker Compose + MongoDB 8.0
 
@@ -114,6 +116,8 @@ Routes + Auth Rate Limiter ──► Zod Validators ──► Controllers ──
 | `status` | `String` | `'confirmed' \| 'cancelled'`, default `'confirmed'` |
 | `cancelledAt` | `Date \| null` | Optional timestamp |
 | `eventSnapshot` | `Object` | Embedded fallback metadata |
+| `passes` | `TicketPass[]` | Per-ticket `{ ticketId (UUID v4, sparse unique index), ticketNumber, qrToken, qrCodeDataUrl, checkedIn, checkedInAt }` |
+| `emailDelivery` | `Object` | Email dispatch status `{ status, recipient, messageId, previewUrl, attachmentCount, sentAt, error }` |
 | `createdAt`, `updatedAt` | `Date` | Mongoose timestamps |
 
 ---
@@ -137,9 +141,12 @@ All endpoints return `{ success: true, data: ... }` or `{ success: false, error:
 | `POST` | `/api/events/:id/add-seats` | Admin | Body `{ additionalSeats }` (`>= 1`) — atomically adds seats |
 | `POST` | `/api/events/:id/book` | User / Admin | Body `{ tickets }` (`>= 1`) — atomic reservation + booking creation |
 | `GET` | `/api/bookings/me` | User / Admin | List authenticated user's bookings newest-first |
+| `GET` | `/api/bookings/:id/ticket-pdf` | User / Admin | Download printable PDF e-ticket pass containing all unique QR codes |
+| `POST` | `/api/bookings/:id/resend-email` | User / Admin | Re-send confirmation email with PDF and individual PNG QR attachments |
 | `POST` | `/api/bookings/:id/cancel` | User / Admin | Cancel own pre-start booking and restore seats |
 | `GET` | `/api/admin/overview` | Admin | Platform KPIs (`totalEvents`, `totalBookings`, `ticketsSold`, `grossRevenue`, etc.) |
 | `GET` | `/api/admin/bookings` | Admin | Full bookings ledger with sanitized user details |
+| `POST` | `/api/admin/tickets/verify` | Admin | Verify signed QR payload or Ticket UUID and perform atomic single-use gate check-in |
 
 ---
 
@@ -205,6 +212,8 @@ See [.env.example](.env.example), [backend/.env.example](backend/.env.example), 
 | `JWT_EXPIRES_IN` | Backend | Token lifetime (e.g., `7d`) |
 | `CORS_ORIGIN` | Backend | Comma-separated allowed browser origins |
 | `SEED_ADMIN_NAME` / `EMAIL` / `PASSWORD` | Seed | Optional admin credentials read only by `seed.ts` |
+| `SMTP_HOST` / `PORT` / `SECURE` / `USER` / `PASS` / `FROM` | Backend | Optional SMTP credentials for live inbox delivery of ticket PDF & QR attachments (falls back to preview mode without failing bookings) |
+| `SMTP_ETHEREAL` | Backend | Set `true` in non-test environments to generate Ethereal preview URLs when `SMTP_HOST` is unset |
 | `VITE_API_URL` | Frontend | API base URL (`/api` for Docker Nginx proxy, `http://localhost:5000/api` for local Vite dev) |
 | `FRONTEND_PORT` / `BACKEND_PORT` / `MONGO_PORT` | Compose | Host port mappings for `docker-compose.yml` |
 
@@ -227,18 +236,19 @@ cd frontend && npm run typecheck && npm run build && npm test
   - `npm run typecheck`: Passed (`0` errors)
   - `npm run build` (`tsc`): Passed
   - `npm test` (`jest --runInBand` with `mongodb-memory-server` / local MongoDB 8.0 binary):
-    - **6 passed, 6 total** test suites; **35 passed, 35 total** tests (`50.443 s`):
+    - **7 passed, 7 total** test suites; **39 passed, 39 total** tests (`105.915 s`):
       - `tests/health.test.ts` (2 passed)
       - `tests/unit/money.test.ts` (1 passed)
       - `tests/integration/auth.test.ts` (9 passed)
       - `tests/integration/events.test.ts` (9 passed)
       - `tests/integration/bookings.test.ts` (12 passed — including 10-way simultaneous booking race & 5-way simultaneous cancel race)
       - `tests/integration/admin.test.ts` (2 passed)
+      - `tests/integration/ticketsQrEmail.test.ts` (4 passed — unique UUID & QR per ticket, MIME PDF + PNG QR attachments, owner-only PDF download & resend email, signed QR check-in & reuse/cancelled/tampered rejection)
 - **Frontend (`frontend/`)**
   - `npm run typecheck`: Passed (`0` errors)
-  - `npm run build` (`vite build`): Passed (`dist/index.html`, CSS `30.09 kB`, JS `345.70 kB` in `13.71 s`)
+  - `npm run build` (`vite build`): Passed (`dist/index.html`, CSS `30.37 kB`, JS `355.18 kB` in `16.86 s`)
   - `npm test` (`jest` + React Testing Library + `jsdom`, mocked API layer):
-    - **6 passed, 6 total** test suites; **9 passed, 9 total** tests (`26.902 s`):
+    - **6 passed, 6 total** test suites; **9 passed, 9 total** tests (`33.923 s`):
       - `src/tests/App.test.tsx` (1 passed)
       - `src/tests/DiscoverPage.test.tsx` (1 passed)
       - `src/tests/EventDetailsPage.test.tsx` (2 passed)
@@ -283,7 +293,7 @@ cd frontend && npm run typecheck && npm run build && npm test
 
 ## 11. Known Limitations
 
-- **Live Browser & Docker Daemon Runtime Checks**: Automated Chrome DevTools browser inspection (`chrome_devtools` MCP) could not connect because Chrome remote debugging (`DevToolsActivePort`) was inactive, and Docker Desktop's engine daemon (`dockerDesktopLinuxEngine`) was not running during container creation—so `docker compose up --build` and live browser screenshot capture have not yet been executed on this machine.
-- **Visual Pass Identifier**: The geometric matrix rendered on `/my-tickets` passes is a deterministic visual identifier derived from `bookingReference`, not a cryptographically signed or venue-validated QR scanner flow.
+- **Live Browser & Docker Daemon Runtime Checks**: Automated Chrome DevTools browser inspection (`chrome_devtools` MCP) could not connect because Chrome remote debugging (`DevToolsActivePort`) was inactive, and Docker Desktop's engine daemon (`dockerDesktopLinuxEngine`) was not running during container verification—so `docker compose up --build` and live browser screenshot capture have not yet been executed on this machine.
+- **SMTP Inbox Delivery Requires Credentials**: Without `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` configured (or `SMTP_ETHEREAL=true`), ticket emails are constructed with full PDF and QR PNG attachments in preview mode (`jsonTransport`) rather than delivered to an external inbox; downloadable PDFs and QR passes remain immediately available in `/my-tickets`.
 - **Pagination**: Event and booking list endpoints currently return full filtered sets suitable for indie/mid-sized catalogs; cursor pagination would be the next step at high catalog scale.
 - **CI/CD**: Automated GitHub Actions workflow files were intentionally omitted per user request.

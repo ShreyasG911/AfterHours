@@ -1,16 +1,22 @@
 import {
   Armchair,
   Calendar,
+  CheckCircle2,
   Edit3,
   IndianRupee,
   Plus,
   PlusCircle,
+  QrCode,
   Search,
   Ticket,
   Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { getAdminBookingsApi, getAdminOverviewApi } from '../api/adminApi';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  getAdminBookingsApi,
+  getAdminOverviewApi,
+  verifyTicketApi,
+} from '../api/adminApi';
 import { getApiErrorMessage } from '../api/client';
 import {
   addEventSeatsApi,
@@ -25,7 +31,13 @@ import { EventFormDialog } from '../components/admin/EventFormDialog';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EmptyState } from '../components/EmptyState';
 import { useToast } from '../context/ToastContext';
-import type { AdminBookingItem, AdminOverview, EventItem } from '../types';
+import type {
+  AdminBookingItem,
+  AdminOverview,
+  BookingItem,
+  EventItem,
+  TicketPass,
+} from '../types';
 import {
   formatEventDate,
   formatEventShortDate,
@@ -33,7 +45,7 @@ import {
   formatPrice,
 } from '../utils/format';
 
-type AdminTab = 'events' | 'bookings';
+type AdminTab = 'events' | 'bookings' | 'verify';
 
 export function AdminPage() {
   const { showToast } = useToast();
@@ -52,6 +64,14 @@ export function AdminPage() {
   const [seatsTarget, setSeatsTarget] = useState<EventItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EventItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const [qrInput, setQrInput] = useState('');
+  const [verifyingTicket, setVerifyingTicket] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [verifiedResult, setVerifiedResult] = useState<{
+    pass: TicketPass;
+    booking: BookingItem;
+  } | null>(null);
 
   useEffect(() => {
     document.title = 'Admin Console | AFTERHOURS';
@@ -127,6 +147,29 @@ export function AdminPage() {
       showToast(getApiErrorMessage(err, 'Unable to delete event'), 'error');
     } finally {
       setDeleting(false);
+    }
+  }
+
+  async function handleVerifyTicketSubmit(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = qrInput.trim();
+    if (!trimmed) {
+      setVerifyError('Paste a scanned QR payload or Ticket UUID.');
+      return;
+    }
+
+    setVerifyingTicket(true);
+    setVerifyError(null);
+    setVerifiedResult(null);
+    try {
+      const result = await verifyTicketApi(trimmed);
+      setVerifiedResult({ pass: result.pass, booking: result.booking });
+      setQrInput('');
+      showToast(`Ticket ${result.pass.ticketId} checked in!`, 'success');
+    } catch (err) {
+      setVerifyError(getApiErrorMessage(err, 'Ticket verification failed'));
+    } finally {
+      setVerifyingTicket(false);
     }
   }
 
@@ -252,6 +295,20 @@ export function AdminPage() {
           >
             Bookings Ledger ({bookings.length})
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'verify'}
+            onClick={() => setActiveTab('verify')}
+            className={`min-h-[42px] inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-sm font-semibold transition-colors ${
+              activeTab === 'verify'
+                ? 'bg-accent text-canvas'
+                : 'border border-white/10 bg-surface text-warmwhite/80 hover:border-white/25'
+            }`}
+          >
+            <QrCode className="h-4 w-4" aria-hidden="true" />
+            Ticket Check-In
+          </button>
         </div>
 
         {activeTab === 'events' ? (
@@ -272,7 +329,7 @@ export function AdminPage() {
               className="min-h-[42px] w-full rounded-full border border-white/15 bg-surface pl-10 pr-4 text-sm text-warmwhite placeholder:text-subtle"
             />
           </div>
-        ) : (
+        ) : activeTab === 'bookings' ? (
           <div className="flex items-center gap-2">
             <label htmlFor="admin-booking-status" className="text-xs font-mono text-muted">
               Status:
@@ -290,7 +347,7 @@ export function AdminPage() {
               <option value="cancelled">Cancelled</option>
             </select>
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* Tab Content */}
@@ -395,6 +452,73 @@ export function AdminPage() {
             </table>
           </div>
         )
+      ) : activeTab === 'verify' ? (
+        <div className="mx-auto max-w-2xl rounded-2xl border border-white/10 bg-surface p-6 sm:p-8 space-y-6">
+          <div>
+            <p className="font-mono text-xs uppercase tracking-[0.18em] text-accent">
+              Gate Validation
+            </p>
+            <h2 className="mt-1 font-display text-2xl font-bold text-warmwhite">
+              Verify &amp; Check In Ticket QR
+            </h2>
+            <p className="mt-1 text-sm text-muted">
+              Scan or paste the signed QR payload or unique Ticket UUID to validate single-use entry.
+            </p>
+          </div>
+
+          <form onSubmit={handleVerifyTicketSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="gate-qr-input" className="block text-sm font-medium text-warmwhite mb-1.5">
+                QR Payload or Ticket UUID
+              </label>
+              <textarea
+                id="gate-qr-input"
+                rows={3}
+                value={qrInput}
+                onChange={(e) => setQrInput(e.target.value)}
+                placeholder='{"t":"...","r":"AH-26-...","e":"...","s":"..."} or Ticket UUID'
+                className="w-full rounded-xl border border-white/15 bg-canvas px-4 py-3 font-mono text-xs text-warmwhite placeholder:text-subtle"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={verifyingTicket}
+              className="min-h-[46px] inline-flex items-center gap-2 rounded-full bg-accent px-6 py-2.5 text-sm font-bold text-canvas hover:bg-accent-hover transition-colors disabled:opacity-60"
+            >
+              <QrCode className="h-4 w-4" aria-hidden="true" />
+              {verifyingTicket ? 'Verifying…' : 'Verify & Check In'}
+            </button>
+          </form>
+
+          {verifyError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm text-danger"
+            >
+              {verifyError}
+            </div>
+          )}
+
+          {verifiedResult && (
+            <div
+              role="status"
+              className="rounded-xl border border-accent/40 bg-accent/10 p-5 space-y-2"
+            >
+              <p className="flex items-center gap-2 font-display text-lg font-bold text-accent">
+                <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+                Valid Ticket Checked In
+              </p>
+              <p className="text-sm font-semibold text-warmwhite">
+                {verifiedResult.booking.event.name} ({verifiedResult.booking.bookingReference})
+              </p>
+              <p className="font-mono text-xs text-muted">
+                Pass {verifiedResult.pass.ticketNumber} of {verifiedResult.booking.tickets} · UUID:{' '}
+                {verifiedResult.pass.ticketId}
+              </p>
+            </div>
+          )}
+        </div>
       ) : filteredBookings.length === 0 ? (
         <EmptyState
           icon={<Ticket className="h-6 w-6" aria-hidden="true" />}

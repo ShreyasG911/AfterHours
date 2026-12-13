@@ -39,7 +39,12 @@ export function EventDetailsPage() {
   const [loading, setLoading] = useState(true);
   const [bookingBusy, setBookingBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
+  const [confirmedBooking, setConfirmedBooking] = useState<{
+    bookingReference: string;
+    passesCount: number;
+    recipient?: string;
+    emailStatus?: string;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,7 +53,7 @@ export function EventDetailsPage() {
       if (!id) return;
       setLoading(true);
       setError(null);
-      setConfirmedRef(null);
+      setConfirmedBooking(null);
       setQuantity(1);
 
       try {
@@ -132,9 +137,14 @@ export function EventDetailsPage() {
           : prev
       );
       setQuantity(1);
-      setConfirmedRef(booking.bookingReference);
+      setConfirmedBooking({
+        bookingReference: booking.bookingReference,
+        passesCount: booking.passes?.length || booking.tickets,
+        recipient: booking.emailDelivery?.recipient,
+        emailStatus: booking.emailDelivery?.status,
+      });
       showToast(
-        `Tickets booked! Reference ${booking.bookingReference}`,
+        `Tickets booked! Reference ${booking.bookingReference} (${booking.passes?.length || booking.tickets} unique QR pass${booking.tickets > 1 ? 'es' : ''} generated)`,
         'success'
       );
     } catch (err) {
@@ -355,17 +365,26 @@ export function EventDetailsPage() {
                         : 'Log in to Book Tickets'}
               </button>
 
-              {confirmedRef && (
+              {confirmedBooking && (
                 <div
                   role="status"
                   className="rounded-xl border border-accent/40 bg-accent/10 p-4 space-y-2"
                 >
                   <p className="flex items-center gap-2 text-sm font-semibold text-accent">
                     <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    Booking confirmed: {confirmedRef}
+                    Booking confirmed: {confirmedBooking.bookingReference}
                   </p>
                   <p className="text-xs text-warmwhite/85">
-                    Your digital pass has been added to your ticket wallet.
+                    Generated {confirmedBooking.passesCount} unique ticket UUID &amp; QR pass
+                    {confirmedBooking.passesCount > 1 ? 'es' : ''}.
+                    {confirmedBooking.recipient && (
+                      <>
+                        {' '}
+                        {confirmedBooking.emailStatus === 'sent'
+                          ? `Emailed with PDF & QR attachments to ${confirmedBooking.recipient}.`
+                          : `Email pass prepared for ${confirmedBooking.recipient}.`}
+                      </>
+                    )}
                   </p>
                   <Link
                     to="/my-tickets"

@@ -145,5 +145,28 @@ describe('AdminPage Dashboard & RBAC', () => {
     await user.click(screen.getByRole('tab', { name: /Bookings Ledger/i }));
     expect(screen.getByText('AH-26-ABCD1234')).toBeInTheDocument();
     expect(screen.getByText('Aarav Kulkarni')).toBeInTheDocument();
+
+    // Switch to Ticket Check-In tab and verify a ticket pass
+    mockedAdminApi.verifyTicketApi.mockResolvedValue({
+      valid: true,
+      pass: {
+        ...mockBookings[0].passes![0],
+        checkedIn: true,
+      },
+      booking: mockBookings[0],
+    });
+    await user.click(screen.getByRole('tab', { name: /Ticket Check-In/i }));
+    await user.type(
+      screen.getByLabelText(/QR Payload or Ticket UUID/i),
+      '11111111-1111-4111-8111-111111111111'
+    );
+    await user.click(screen.getByRole('button', { name: /Verify & Check In/i }));
+
+    await waitFor(() => {
+      expect(mockedAdminApi.verifyTicketApi).toHaveBeenCalledWith(
+        '11111111-1111-4111-8111-111111111111'
+      );
+      expect(screen.getByText(/Valid Ticket Checked In/i)).toBeInTheDocument();
+    });
   });
 });

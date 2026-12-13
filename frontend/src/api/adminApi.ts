@@ -1,4 +1,10 @@
-import type { AdminBookingItem, AdminOverview, ApiSuccessResponse } from '../types';
+import type {
+  AdminBookingItem,
+  AdminOverview,
+  ApiSuccessResponse,
+  BookingItem,
+  TicketPass,
+} from '../types';
 import { apiClient } from './client';
 
 export async function getAdminOverviewApi(): Promise<AdminOverview> {
@@ -21,4 +27,15 @@ export async function getAdminBookingsApi(filters?: {
     { params }
   );
   return data.data.bookings;
+}
+
+export async function verifyTicketApi(qrPayload: string): Promise<{
+  valid: boolean;
+  pass: TicketPass;
+  booking: BookingItem;
+}> {
+  const { data } = await apiClient.post<
+    ApiSuccessResponse<{ valid: boolean; pass: TicketPass; booking: BookingItem }>
+  >('/admin/tickets/verify', { qrPayload });
+  return data.data;
 }

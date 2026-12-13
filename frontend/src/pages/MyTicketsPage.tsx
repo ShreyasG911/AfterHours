@@ -179,6 +179,13 @@ export function MyTicketsPage() {
               key={booking.id}
               booking={booking}
               onRequestCancel={(target) => setPendingCancel(target)}
+              onEmailResent={(bookingId, delivery) =>
+                setBookings((prev) =>
+                  prev.map((item) =>
+                    item.id === bookingId ? { ...item, emailDelivery: delivery } : item
+                  )
+                )
+              }
             />
           ))
         )}

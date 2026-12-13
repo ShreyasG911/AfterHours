@@ -114,6 +114,25 @@ export interface BookingEventSummary {
   coverImage: string;
 }
 
+export interface TicketPass {
+  ticketId: string;
+  ticketNumber: number;
+  qrToken: string;
+  qrCodeDataUrl: string;
+  checkedIn: boolean;
+  checkedInAt?: string | null;
+}
+
+export interface EmailDeliveryInfo {
+  status: 'sent' | 'preview' | 'failed' | 'pending';
+  recipient: string;
+  messageId?: string;
+  previewUrl?: string;
+  attachmentCount: number;
+  sentAt?: string;
+  error?: string;
+}
+
 export interface BookingItem {
   id: string;
   bookingReference: string;
@@ -126,6 +145,8 @@ export interface BookingItem {
   status: BookingStatus;
   cancelledAt: string | null;
   event: BookingEventSummary;
+  passes?: TicketPass[];
+  emailDelivery?: EmailDeliveryInfo;
   createdAt: string;
   updatedAt: string;
 }
