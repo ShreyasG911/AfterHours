@@ -24,9 +24,10 @@ export async function connectTestDb(): Promise<void> {
     await mongoose.connect(process.env.TEST_MONGODB_URI);
   } else {
     const systemBinary = resolveSystemMongoBinary();
-    mongoServer = await MongoMemoryServer.create(
-      systemBinary ? { binary: { systemBinary } } : undefined
-    );
+    mongoServer = await MongoMemoryServer.create({
+      ...(systemBinary ? { binary: { systemBinary } } : {}),
+      instance: { launchTimeout: 30000 },
+    });
     await mongoose.connect(mongoServer.getUri());
   }
 
@@ -36,6 +37,10 @@ export async function connectTestDb(): Promise<void> {
 }
 
 export async function clearTestDb(): Promise<void> {
+  if (mongoose.connection.readyState !== 1) {
+    return;
+  }
+
   const collections = mongoose.connection.collections;
   await Promise.all(
     Object.values(collections).map((collection) => collection.deleteMany({}))

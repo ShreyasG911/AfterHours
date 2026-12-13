@@ -160,6 +160,20 @@ describe('Booking, Cancellation & Concurrency API (TDD)', () => {
       expect(res.status).toBe(404);
       expect(res.body.error.code).toBe('EVENT_NOT_FOUND');
     });
+
+    it('restores availableSeats cleanly if booking persistence fails unexpectedly', async () => {
+      const event = await seedEvent({ totalSeats: 10, availableSeats: 10 });
+      jest.spyOn(Booking, 'create').mockRejectedValueOnce(new Error('Simulated DB failure'));
+
+      const res = await request(app)
+        .post(`/api/events/${event._id}/book`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ tickets: 3 });
+
+      expect(res.status).toBe(500);
+      expect((await Event.findById(event._id))?.availableSeats).toBe(10);
+      expect(await Booking.countDocuments({ eventId: event._id })).toBe(0);
+    });
   });
 
   describe('GET /api/bookings/me & Trending Calculation', () => {
@@ -189,6 +203,34 @@ describe('Booking, Cancellation & Concurrency API (TDD)', () => {
       expect(trendingRes.status).toBe(200);
       expect(trendingRes.body.data.events[0].eventCode).toBe('EVT-TREND-B');
       expect(trendingRes.body.data.events[0].ticketsSold).toBe(5);
+    });
+
+    it('excludes cancelled bookings from trending velocity calculation', async () => {
+      const eventA = await seedEvent({ eventCode: 'EVT-CAN-TREND-A', dateTime: futureDate(2) });
+      const eventB = await seedEvent({ eventCode: 'EVT-CAN-TREND-B', dateTime: futureDate(4) });
+
+      const bigBooking = await request(app)
+        .post(`/api/events/${eventA._id}/book`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ tickets: 8 });
+      await request(app)
+        .post(`/api/events/${eventB._id}/book`)
+        .set('Authorization', `Bearer ${secondUserToken}`)
+        .send({ tickets: 3 });
+
+      await request(app)
+        .post(`/api/bookings/${bigBooking.body.data.booking.id}/cancel`)
+        .set('Authorization', `Bearer ${userToken}`);
+
+      const trendingRes = await request(app).get('/api/events?sort=trending');
+      expect(trendingRes.status).toBe(200);
+      expect(trendingRes.body.data.events[0].eventCode).toBe('EVT-CAN-TREND-B');
+      expect(trendingRes.body.data.events[0].ticketsSold).toBe(3);
+
+      const cancelledEventDto = trendingRes.body.data.events.find(
+        (ev: { eventCode: string }) => ev.eventCode === 'EVT-CAN-TREND-A'
+      );
+      expect(cancelledEventDto.ticketsSold).toBe(0);
     });
   });
 
@@ -253,6 +295,69 @@ describe('Booking, Cancellation & Concurrency API (TDD)', () => {
 
       expect(cancelRes.status).toBe(400);
       expect((await Event.findById(event._id))?.availableSeats).toBe(8);
+    });
+
+    it('rolls back booking status when seat restoration fails mid-cancellation', async () => {
+      const event = await seedEvent({ totalSeats: 10, availableSeats: 10 });
+      const bookRes = await request(app)
+        .post(`/api/events/${event._id}/book`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ tickets: 3 });
+      const bookingId = bookRes.body.data.booking.id as string;
+
+      jest.spyOn(Event, 'updateOne').mockRejectedValueOnce(new Error('Simulated seat update failure'));
+
+      const failedCancel = await request(app)
+        .post(`/api/bookings/${bookingId}/cancel`)
+        .set('Authorization', `Bearer ${userToken}`);
+
+      expect(failedCancel.status).toBe(500);
+      expect((await Booking.findById(bookingId))?.status).toBe('confirmed');
+      expect((await Booking.findById(bookingId))?.cancelledAt).toBeNull();
+      expect((await Event.findById(event._id))?.availableSeats).toBe(7);
+
+      // Clean retry after transient error succeeds and restores seats once
+      const retryCancel = await request(app)
+        .post(`/api/bookings/${bookingId}/cancel`)
+        .set('Authorization', `Bearer ${userToken}`);
+
+      expect(retryCancel.status).toBe(200);
+      expect(retryCancel.body.data.booking.status).toBe('cancelled');
+      expect((await Event.findById(event._id))?.availableSeats).toBe(10);
+    });
+
+    it('cancels an upcoming booking safely when the backing event has been deleted', async () => {
+      const event = await seedEvent({ totalSeats: 10, availableSeats: 10 });
+      const bookRes = await request(app)
+        .post(`/api/events/${event._id}/book`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ tickets: 2 });
+      const bookingId = bookRes.body.data.booking.id as string;
+
+      await request(app)
+        .delete(`/api/events/${event._id}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      const cancelRes = await request(app)
+        .post(`/api/bookings/${bookingId}/cancel`)
+        .set('Authorization', `Bearer ${userToken}`);
+
+      expect(cancelRes.status).toBe(200);
+      expect(cancelRes.body.data.booking.status).toBe('cancelled');
+      expect(cancelRes.body.data.booking.event.name).toBe('Boiler Room Pune');
+    });
+
+    it('rejects malformed or missing booking IDs on cancellation', async () => {
+      const malformedRes = await request(app)
+        .post('/api/bookings/not-an-object-id/cancel')
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(malformedRes.status).toBe(400);
+
+      const missingId = new mongoose.Types.ObjectId().toString();
+      const missingRes = await request(app)
+        .post(`/api/bookings/${missingId}/cancel`)
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(missingRes.status).toBe(404);
     });
   });
 

@@ -1,5 +1,8 @@
+import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { app } from '../../src/app';
+import { loadConfig } from '../../src/config/env';
+import { User } from '../../src/models/User';
 import { clearTestDb, connectTestDb, disconnectTestDb } from '../helpers/db';
 
 describe('Authentication API (TDD)', () => {
@@ -156,6 +159,32 @@ describe('Authentication API (TDD)', () => {
         .get('/api/auth/me')
         .set('Authorization', 'Bearer invalid.jwt.token');
       expect(badToken.status).toBe(401);
+    });
+
+    it('rejects expired JWTs and tokens belonging to deleted users with 401', async () => {
+      const registerRes = await request(app).post('/api/auth/register').send({
+        name: 'Expired Check',
+        email: 'expired@example.com',
+        password: 'ValidPassword123',
+      });
+
+      const userId = registerRes.body.data.user.id as string;
+      const validToken = registerRes.body.data.token as string;
+      const { jwtSecret } = loadConfig();
+
+      const expiredToken = jwt.sign({ sub: userId, role: 'user' }, jwtSecret, {
+        expiresIn: '-10s',
+      });
+      const expiredRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${expiredToken}`);
+      expect(expiredRes.status).toBe(401);
+
+      await User.findByIdAndDelete(userId);
+      const deletedUserRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${validToken}`);
+      expect(deletedUserRes.status).toBe(401);
     });
   });
 });

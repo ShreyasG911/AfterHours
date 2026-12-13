@@ -121,6 +121,13 @@ describe('Admin Overview & Bookings API (TDD)', () => {
       email: 'kabir@afterhours.test',
     });
     expect(bookingsRes.body.data.bookings[0].user.passwordHash).toBeUndefined();
+    expect(bookingsRes.body.data.bookings[0].passes).toHaveLength(2);
+    expect(bookingsRes.body.data.bookings[0].passes[0]).toMatchObject({
+      ticketNumber: 1,
+      checkedIn: false,
+    });
+    expect(bookingsRes.body.data.bookings[0].passes[0].qrCodeDataUrl).toBeUndefined();
+    expect(bookingsRes.body.data.bookings[0].passes[0].qrToken).toBeUndefined();
     expect(b1.status).toBe(201);
   });
 });

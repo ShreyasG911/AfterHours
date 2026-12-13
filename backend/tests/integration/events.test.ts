@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { app } from '../../src/app';
+import { Booking } from '../../src/models/Booking';
+import { Event } from '../../src/models/Event';
 import { createTestUser } from '../helpers/auth';
 import { clearTestDb, connectTestDb, disconnectTestDb } from '../helpers/db';
 
@@ -284,6 +286,172 @@ describe('Event Management & Search API (TDD)', () => {
 
       const getDeleted = await request(app).get(`/api/events/${eventId}`);
       expect(getDeleted.status).toBe(404);
+    });
+
+    it('rejects empty updates, direct availableSeats overrides, null dates, and reducing totalSeats below booked seats', async () => {
+      const eventA = await request(app)
+        .post('/api/events')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send(baseEventPayload({ eventCode: 'EVT-CAP-01', totalSeats: 10 }));
+      const eventB = await request(app)
+        .post('/api/events')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send(baseEventPayload({ eventCode: 'EVT-CAP-02', totalSeats: 10 }));
+      const eventId = eventA.body.data.event.id as string;
+
+      const bookRes = await request(app)
+        .post(`/api/events/${eventId}/book`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ tickets: 4 });
+      expect(bookRes.status).toBe(201);
+
+      const emptyPut = await request(app)
+        .put(`/api/events/${eventId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+      expect(emptyPut.status).toBe(400);
+
+      const spoofSeatsPut = await request(app)
+        .put(`/api/events/${eventId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ availableSeats: 10 });
+      expect(spoofSeatsPut.status).toBe(400);
+
+      const nullDatePut = await request(app)
+        .put(`/api/events/${eventId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ dateTime: null });
+      expect(nullDatePut.status).toBe(400);
+
+      const dupCodePut = await request(app)
+        .put(`/api/events/${eventId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ eventCode: eventB.body.data.event.eventCode });
+      expect(dupCodePut.status).toBe(409);
+
+      const shrinkTooLow = await request(app)
+        .put(`/api/events/${eventId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ totalSeats: 3 });
+      expect(shrinkTooLow.status).toBe(400);
+      expect(shrinkTooLow.body.error.code).toBe('INVALID_SEAT_CAPACITY');
+
+      // Valid shrink to >= booked seats recomputes availableSeats accurately
+      const shrinkValid = await request(app)
+        .put(`/api/events/${eventId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ totalSeats: 6 });
+      expect(shrinkValid.status).toBe(200);
+      expect(shrinkValid.body.data.event).toMatchObject({
+        totalSeats: 6,
+        availableSeats: 2,
+      });
+    });
+
+    it('preserves seat decrements when metadata updates and unchanged-totalSeats edits race with bookings', async () => {
+      const createRes = await request(app)
+        .post('/api/events')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send(baseEventPayload({ eventCode: 'EVT-RACE-META', totalSeats: 20, ticketPrice: 500 }));
+      const eventId = createRes.body.data.event.id as string;
+
+      const bookingRequests = Array.from({ length: 5 }).map(() =>
+        request(app)
+          .post(`/api/events/${eventId}/book`)
+          .set('Authorization', `Bearer ${userToken}`)
+          .send({ tickets: 2 })
+      );
+
+      const editRequests = [
+        request(app)
+          .put(`/api/events/${eventId}`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ name: 'Midnight Sessions Updated', ticketPrice: 650, totalSeats: 20 }),
+        request(app)
+          .put(`/api/events/${eventId}`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ venue: 'High Spirits Indoor Stage, Pune' }),
+      ];
+
+      const results = await Promise.all([...bookingRequests, ...editRequests]);
+      const bookings = results.slice(0, 5);
+      const edits = results.slice(5);
+
+      expect(bookings.every((r) => r.status === 201)).toBe(true);
+      expect(edits.every((r) => r.status === 200)).toBe(true);
+
+      const freshEvent = await Event.findById(eventId);
+      expect(freshEvent?.totalSeats).toBe(20);
+      expect(freshEvent?.availableSeats).toBe(10);
+    });
+
+    it('maintains seat conservation during concurrent capacity increases and reductions alongside bookings', async () => {
+      // Scenario A: Capacity expansion racing against simultaneous bookings
+      const expandRes = await request(app)
+        .post('/api/events')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send(baseEventPayload({ eventCode: 'EVT-RACE-INC', totalSeats: 20 }));
+      const expandId = expandRes.body.data.event.id as string;
+
+      const expandOutcomes = await Promise.all([
+        request(app)
+          .put(`/api/events/${expandId}`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ totalSeats: 30, name: 'Expanded Room' }),
+        ...Array.from({ length: 4 }).map(() =>
+          request(app)
+            .post(`/api/events/${expandId}/book`)
+            .set('Authorization', `Bearer ${userToken}`)
+            .send({ tickets: 3 })
+        ),
+      ]);
+
+      expect(expandOutcomes[0].status).toBe(200);
+      expect(expandOutcomes.slice(1).every((r) => r.status === 201)).toBe(true);
+
+      const expandedDoc = await Event.findById(expandId);
+      expect(expandedDoc?.totalSeats).toBe(30);
+      expect(expandedDoc?.availableSeats).toBe(18);
+
+      // Scenario B: Capacity shrink racing against simultaneous bookings never produces negative seats or oversell
+      const shrinkRes = await request(app)
+        .post('/api/events')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send(baseEventPayload({ eventCode: 'EVT-RACE-DEC', totalSeats: 10 }));
+      const shrinkId = shrinkRes.body.data.event.id as string;
+
+      await request(app)
+        .post(`/api/events/${shrinkId}/book`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ tickets: 4 });
+
+      const shrinkOutcomes = await Promise.all([
+        request(app)
+          .put(`/api/events/${shrinkId}`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ totalSeats: 5 }),
+        ...Array.from({ length: 3 }).map(() =>
+          request(app)
+            .post(`/api/events/${shrinkId}/book`)
+            .set('Authorization', `Bearer ${userToken}`)
+            .send({ tickets: 3 })
+        ),
+      ]);
+
+      for (const res of shrinkOutcomes) {
+        expect(res.status).toBeLessThan(500);
+      }
+
+      const finalShrinkDoc = await Event.findById(shrinkId);
+      const confirmedDocs = await Booking.find({ eventId: shrinkId, status: 'confirmed' });
+      const totalConfirmedTickets = confirmedDocs.reduce((sum, b) => sum + b.tickets, 0);
+
+      expect(finalShrinkDoc).not.toBeNull();
+      expect(finalShrinkDoc!.availableSeats).toBeGreaterThanOrEqual(0);
+      expect(totalConfirmedTickets).toBeLessThanOrEqual(finalShrinkDoc!.totalSeats);
+      expect(finalShrinkDoc!.availableSeats + totalConfirmedTickets).toBe(
+        finalShrinkDoc!.totalSeats
+      );
     });
   });
 });
