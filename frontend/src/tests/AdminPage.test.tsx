@@ -147,13 +147,20 @@ describe('AdminPage Dashboard & RBAC', () => {
     expect(screen.getByText('Aarav Kulkarni')).toBeInTheDocument();
 
     // Switch to Ticket Check-In tab and verify a ticket pass
+    const checkedInBooking = {
+      ...mockBookings[0],
+      passes: [
+        {
+          ...mockBookings[0].passes![0],
+          checkedIn: true,
+        },
+        mockBookings[0].passes![1],
+      ],
+    };
     mockedAdminApi.verifyTicketApi.mockResolvedValue({
       valid: true,
-      pass: {
-        ...mockBookings[0].passes![0],
-        checkedIn: true,
-      },
-      booking: mockBookings[0],
+      pass: checkedInBooking.passes[0],
+      booking: checkedInBooking,
     });
     await user.click(screen.getByRole('tab', { name: /Ticket Check-In/i }));
     await user.type(
@@ -167,6 +174,55 @@ describe('AdminPage Dashboard & RBAC', () => {
         '11111111-1111-4111-8111-111111111111'
       );
       expect(screen.getByText(/Valid Ticket Checked In/i)).toBeInTheDocument();
+    });
+
+    // Returning to Bookings Ledger reflects the updated check-in status immediately
+    await user.click(screen.getByRole('tab', { name: /Bookings Ledger/i }));
+    expect(screen.getByText(/1\/2 checked in/i)).toBeInTheDocument();
+  });
+
+  it('edits and deletes events from the Admin Events console', async () => {
+    const user = userEvent.setup();
+    mockedEventsApi.updateEventApi.mockResolvedValue({
+      ...mockEvents[0],
+      name: 'Midnight Analog Sessions Vol. 2',
+    });
+    mockedEventsApi.deleteEventApi.mockResolvedValue(undefined);
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter>
+            <AdminPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Midnight Analog Sessions')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Edit Midnight Analog Sessions$/i }));
+    const titleInput = screen.getByLabelText(/Event title/i);
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Midnight Analog Sessions Vol. 2');
+    await user.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(mockedEventsApi.updateEventApi).toHaveBeenCalledWith(
+        'evt-1',
+        expect.objectContaining({
+          name: 'Midnight Analog Sessions Vol. 2',
+        })
+      );
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Delete Midnight Analog Sessions$/i }));
+    await user.click(screen.getByRole('button', { name: /Delete Event/i }));
+
+    await waitFor(() => {
+      expect(mockedEventsApi.deleteEventApi).toHaveBeenCalledWith('evt-1');
     });
   });
 });

@@ -88,4 +88,46 @@ describe('EventDetailsPage Booking Flow', () => {
       expect(screen.getByRole('button', { name: /Sold Out/i })).toBeDisabled();
     });
   });
+
+  it('refreshes live seat availability when a booking fails due to concurrent seat changes', async () => {
+    const user = userEvent.setup();
+    mockedEventsApi.getEventByIdApi
+      .mockResolvedValueOnce({
+        event: { ...mockEvents[0], availableSeats: 4 },
+        relatedEvents: [],
+      })
+      .mockResolvedValueOnce({
+        event: { ...mockEvents[0], availableSeats: 1 },
+        relatedEvents: [],
+      });
+    mockedBookingsApi.bookTicketsApi.mockRejectedValueOnce(
+      new Error('Only 1 seat(s) remaining for this event')
+    );
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/events/evt-1']}>
+            <Routes>
+              <Route path="/events/:id" element={<EventDetailsPage />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('remaining-seats')).toHaveTextContent('4');
+    });
+
+    await user.click(screen.getByRole('button', { name: /Increase ticket quantity/i }));
+    await user.click(screen.getByRole('button', { name: /Book 2 Tickets/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Only 1 seat\(s\) remaining for this event/i)).toBeInTheDocument();
+      expect(mockedEventsApi.getEventByIdApi).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('remaining-seats')).toHaveTextContent('1');
+      expect(screen.getByTestId('ticket-quantity')).toHaveTextContent('1');
+    });
+  });
 });

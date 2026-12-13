@@ -79,4 +79,39 @@ describe('Authentication Pages', () => {
     expect(screen.getByText(/Password must be at least 8 characters/i)).toBeInTheDocument();
     expect(mockedAuthApi.registerApi).not.toHaveBeenCalled();
   });
+
+  it('registers a valid new account and redirects user', async () => {
+    const user = userEvent.setup();
+    mockedAuthApi.registerApi.mockResolvedValue({
+      token: 'jwt-new-user',
+      user: mockUser,
+    });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/register?redirect=%2Fdiscover']}>
+            <Routes>
+              <Route path="/register" element={<RegisterPage />} />
+              <Route path="/discover" element={<div>Discover Page Redirected</div>} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await user.type(screen.getByLabelText(/Full name/i), '  Aarav Kulkarni  ');
+    await user.type(screen.getByLabelText(/Email address/i), 'aarav@afterhours.test');
+    await user.type(screen.getByLabelText(/^Password$/i), 'StrongPassword123');
+    await user.click(screen.getByRole('button', { name: /Create Account/i }));
+
+    await waitFor(() => {
+      expect(mockedAuthApi.registerApi).toHaveBeenCalledWith({
+        name: 'Aarav Kulkarni',
+        email: 'aarav@afterhours.test',
+        password: 'StrongPassword123',
+      });
+      expect(screen.getByText('Discover Page Redirected')).toBeInTheDocument();
+    });
+  });
 });

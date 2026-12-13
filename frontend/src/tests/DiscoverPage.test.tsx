@@ -46,4 +46,35 @@ describe('DiscoverPage Search & Filters', () => {
       expect(screen.getByText(/No matching events found/i)).toBeInTheDocument();
     });
   });
+
+  it('surfaces backend filter validation error details instead of masking them', async () => {
+    mockedEventsApi.searchEventsApi.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        data: {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'minPrice cannot be greater than maxPrice',
+          },
+        },
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/discover?minPrice=2000&maxPrice=500']}>
+            <DiscoverPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Search unavailable/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/minPrice cannot be greater than maxPrice/i)
+      ).toBeInTheDocument();
+    });
+  });
 });
