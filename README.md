@@ -60,14 +60,15 @@ Browser / Client
     ▼
 Routes + Auth Rate Limiter ──► Zod Validators ──► Controllers ──► Services ──► Mongoose Models ──► MongoDB 8.0
                                                                                     │
-                                                              (Atomic findOneAndUpdate + optional Replica Set Tx)
+                                                    (Atomic CAS + withOptionalTransaction / Replica Set Tx)
 ```
 
 ### Key Architectural Guarantees
-- **Concurrency & Oversell Prevention**: `bookEventTickets` executes an atomic conditional `Event.findOneAndUpdate({ _id, dateTime: { $gt: now }, availableSeats: { $gte: tickets } }, { $inc: { availableSeats: -tickets } })` with compensating seat rollback if booking creation fails (plus optional Mongoose `ClientSession` transactions when `MONGODB_TRANSACTIONS=true`).
-- **Double-Cancellation Protection**: `cancelUserBooking` enforces ownership, pre-event cutoff, and an atomic `Booking.findOneAndUpdate({ _id, userId, status: 'confirmed' }, { $set: { status: 'cancelled' } })` transition so concurrent cancellation requests can never restore seats twice.
+- **Concurrency & Oversell Prevention**: `bookEventTickets` executes an atomic conditional `Event.findOneAndUpdate({ _id, dateTime: { $gt: now }, availableSeats: { $gte: tickets } }, { $inc: { availableSeats: -tickets } })` inside `withOptionalTransaction` (`src/utils/transaction.ts`) with compensating seat rollback if booking creation fails on standalone MongoDB instances.
+- **Transactional Cancellation & Deleted-Event Resilience**: `cancelUserBooking` executes ownership verification, pre-start window validation, atomic `Booking.findOneAndUpdate({ _id, userId, status: 'confirmed' }, ...)` transition, and seat restoration inside `withOptionalTransaction` (with compensating booking rollback if seat restoration fails on standalone DBs). Cancelled or deleted backing events fall back safely to embedded `eventSnapshot` metadata.
+- **Concurrency-Safe Event Capacity Updates**: `updateEvent` (`src/services/eventService.ts`) never allows direct client overrides of `availableSeats` (`400 VALIDATION_ERROR`). Pure metadata updates apply `$set` only (never overwriting live seat counts), while `totalSeats` adjustments verify confirmed bookings (`Booking` aggregation), reject shrinking below booked seats (`400 INVALID_SEAT_CAPACITY`), and apply optimistic CAS (`totalSeats: existing.totalSeats`) + relative `$inc` predicates (`availableSeats >= |delta|`) to remain consistent under simultaneous bookings.
 - **Price Snapshot Integrity**: Bookings store `ticketPriceAtBooking` and `totalPrice` rounded to two decimal places (`Math.round(price * qty * 100) / 100`), remaining immutable even if an admin edits an event's price later.
-- **Deleted Event Resilience**: `Booking` persists a compact `eventSnapshot` fallback so user booking history remains readable even if an event is deleted.
+- **Lean Admin Ledger Payloads**: `/api/admin/bookings` projects out heavy base64 QR images and raw signed QR tokens while preserving pass UUIDs and single-use check-in status.
 
 ---
 
@@ -230,70 +231,88 @@ cd backend && npm run typecheck && npm run build && npm test
 cd frontend && npm run typecheck && npm run build && npm test
 ```
 
-### Observed Test Report (Verified After Final Code Edits)
+### Observed Test & Runtime Report
 
 - **Backend (`backend/`)**
   - `npm run typecheck`: Passed (`0` errors)
   - `npm run build` (`tsc`): Passed
-  - `npm test` (`jest --runInBand` with `mongodb-memory-server` / local MongoDB 8.0 binary):
-    - **7 passed, 7 total** test suites; **39 passed, 39 total** tests (`105.915 s`):
+  - `npm test` (`jest --runInBand` with `mongodb-memory-server` / local MongoDB 8.0.8 binary):
+    - **7 passed, 7 total** test suites; **48 passed, 48 total** tests (`171.347 s` — verified in final check):
       - `tests/health.test.ts` (2 passed)
       - `tests/unit/money.test.ts` (1 passed)
-      - `tests/integration/auth.test.ts` (9 passed)
-      - `tests/integration/events.test.ts` (9 passed)
-      - `tests/integration/bookings.test.ts` (12 passed — including 10-way simultaneous booking race & 5-way simultaneous cancel race)
-      - `tests/integration/admin.test.ts` (2 passed)
+      - `tests/integration/auth.test.ts` (10 passed — includes expired & deleted-user JWT rejection)
+      - `tests/integration/events.test.ts` (12 passed — includes capacity lower-bound checks, invalid update rejections, and concurrent event-update vs booking races)
+      - `tests/integration/bookings.test.ts` (17 passed — includes 10-way booking race, 5-way cancel race, DB rollback recovery, deleted-event cancellation, and trending exclusion of cancelled bookings)
+      - `tests/integration/admin.test.ts` (2 passed — verifies KPIs and lightweight ledger payload without base64 QR bloat)
       - `tests/integration/ticketsQrEmail.test.ts` (4 passed — unique UUID & QR per ticket, MIME PDF + PNG QR attachments, owner-only PDF download & resend email, signed QR check-in & reuse/cancelled/tampered rejection)
 - **Frontend (`frontend/`)**
   - `npm run typecheck`: Passed (`0` errors)
-  - `npm run build` (`vite build`): Passed (`dist/index.html`, CSS `30.37 kB`, JS `355.18 kB` in `16.86 s`)
-  - `npm test` (`jest` + React Testing Library + `jsdom`, mocked API layer):
-    - **6 passed, 6 total** test suites; **9 passed, 9 total** tests (`33.923 s`):
-      - `src/tests/App.test.tsx` (1 passed)
-      - `src/tests/DiscoverPage.test.tsx` (1 passed)
-      - `src/tests/EventDetailsPage.test.tsx` (2 passed)
-      - `src/tests/AuthPages.test.tsx` (2 passed)
-      - `src/tests/MyTicketsPage.test.tsx` (1 passed)
-      - `src/tests/AdminPage.test.tsx` (2 passed)
-- **Container Configuration**:
-  - `docker compose config -q`: Exited `0` (valid YAML and environment interpolation).
+  - `npm run build` (`vite build`): Passed (`dist/index.html` `1.09 kB`, CSS `30.49 kB`, JS `356.22 kB` in `13.20 s`)
+  - `npm test` (`jest` + React Testing Library + `jsdom`, mocked API modules):
+    - **6 passed, 6 total** test suites; **13 passed, 13 total** tests (`27.052 s`):
+      - `src/tests/App.test.tsx`
+      - `src/tests/DiscoverPage.test.tsx` (URL filter search + backend validation error surfacing)
+      - `src/tests/EventDetailsPage.test.tsx` (quantity pricing, sold-out state, live seat refresh on booking conflict)
+      - `src/tests/AuthPages.test.tsx` (login/register validation, password visibility toggle, submission)
+      - `src/tests/MyTicketsPage.test.tsx` (unique UUID QR passes, PDF/email actions, native `<dialog>` cancellation)
+      - `src/tests/AdminPage.test.tsx` (RBAC guard, KPI overview, create/edit/delete events, add seats, check-in sync in Bookings Ledger)
+- **Local Standalone Stack & Container Checks**:
+  - **Local Full-Stack Smoke Probe**: Compiled `backend/dist/server.js` + `dist/scripts/seed.js` against MongoDB `8.0.8` (`healthStatus: 200`, `db: "connected"`, `10` seeded events) paired with `vite preview` (`status: 200`, `AFTERHOURS` HTML verified).
+  - **Backend Production Dependencies**: `npm ci --omit=dev --dry-run --ignore-scripts` confirmed TypeScript `@types/*` packages are excluded from production runtime installs.
+  - **Docker Compose**: `docker compose config --quiet` exited `0` (valid YAML and interpolation). Live `docker compose up --build` could not be executed because the Docker Desktop daemon (`//./pipe/dockerDesktopLinuxEngine`) was not running on the verification machine.
 
 ---
 
-## 9. Deployment Notes
+## 9. Screenshots
 
-- **Containerized Hosting**: Deploy directly on any Docker-capable VM, Fly.io, Railway, or ECS using `docker-compose.yml` or the independent `backend/Dockerfile` and `frontend/Dockerfile`.
+No pre-captured screenshots are checked into this repository because the local Docker Desktop daemon and Chrome remote-debugging environment were unavailable during final automated verification. To capture live screenshots locally:
+
+1. Start MongoDB + API + Frontend using either `docker compose up --build` or local `npm run dev` terminals.
+2. Seed sample events (`cd backend && npm run seed`) and open `http://localhost:5173`.
+3. Key views to inspect:
+   - `/` — Discovery homepage (featured hero, category tiles, Trending Now, Weekend Edit, Mood switcher, Curated Collections).
+   - `/discover` — Multi-filter search & URL-synced catalog view.
+   - `/events/:id` — Immersive event detail view with live capacity meter and quantity stepper.
+   - `/my-tickets` — Digital ticket wallet showing per-ticket UUIDs, scannable QR codes, PDF pass download, and cancellation flow.
+   - `/admin` — Operations KPI cards, event CRUD/seat management, Bookings Ledger, and Gate QR Check-In scanner.
+
+---
+
+## 10. Deployment Notes
+
+- **Containerized Hosting**: Deploy on any Docker-capable host (VM, Fly.io, Railway, ECS) using `docker-compose.yml` or independent `backend/Dockerfile` and `frontend/Dockerfile` images.
 - **Managed PaaS Compatibility**: `frontend/vercel.json` provides SPA history rewrites for Vercel, while `backend/` targets Render + MongoDB Atlas (`MONGODB_TRANSACTIONS=true` supported).
-- *Note*: GitHub Actions CI/CD was intentionally omitted per project owner instruction in favor of portable Docker containerization.
+- **No CI/CD Pipeline**: GitHub Actions / CI/CD pipelines were intentionally omitted per repository owner direction so CI/CD concepts can be implemented independently later.
 
 ---
 
-## 10. My AI Usage
+## 11. My AI Usage
 
 ### AI Tools Used
 - **Antigravity (Google DeepMind)** coding agent inside the IDE workspace, alongside the **Modern Web Guidance** CLI (`modern-web-guidance`) for current HTML/accessibility/dialog/form standards.
 
 ### Tasks Assisted by AI
-- Synthesizing the Phase 1 architectural specification, MongoDB schema/index design, REST contract, and 8-phase roadmap.
+- Synthesizing the Phase 1 architectural specification, MongoDB schema/index design, REST contract, and phased roadmap.
 - Scaffolding the TypeScript/Express/Mongoose/Vite/Tailwind/Jest monorepo configuration.
 - Drafting backend TDD suites (RED phase) and service/controller/validator implementations (GREEN phase), including concurrency tests.
 - Building React pages, custom SVG branding (`BrandMark`, `favicon.svg`), native `<dialog>` components, Nginx proxy setup, Dockerfiles, and React Testing Library tests.
-- Preserving the complete unedited session log under `prompts/session-transcript.jsonl`.
+- Auditing AFTERHOURS end-to-end (Phases 1–6), fixing event-update concurrency races and transaction boundaries, expanding backend/frontend regression tests, and verifying local stack startup.
+- Preserving the complete unedited initial session log under `prompts/session-transcript.jsonl`.
 
 ### Independent Decisions & Review Process
-- **Scope & Infrastructure Direction**: Directed the phased review workflow, provided the target repository (`TicketRoom`), and explicitly pivoted Phase 7 away from GitHub Actions CI/CD toward Docker containerization for portable execution.
-- **Architectural Trade-offs Reviewed**: Chose atomic `findOneAndUpdate` preconditions + optional transactions over replica-set-only transactions so tests and standalone MongoDB instances execute reliably; isolated Vite `import.meta.env` from Jest via `@/config/env` path mapping; routed Docker Nginx `/api/` internally to `backend:5000` for zero-config origin portability; and replaced `<search>` with `<form role="search">` to eliminate React 18 DOM warnings while preserving ARIA landmarks.
-- **Verification Discipline**: Every backend endpoint and frontend flow was verified by running `tsc`, `vite build`, `jest`, `seed.ts` against MongoDB 8.0, and `docker compose config -q` after edits, catching and resolving real issues (`jest.config.ts` needing `ts-node`, `mongodb-memory-server` postinstall download hangs, `@types/react-dom` version mismatch, `lucide-react` ESM Jest mapping, and React `autoCorrect` casing).
+- **Scope & Infrastructure Direction**: Directed the phased engineering workflow for **AFTERHOURS**, kept authentication and core AFTERHOURS branding consistent, and explicitly excluded GitHub Actions CI/CD in favor of local verification and portable Docker containerization.
+- **Architectural Trade-offs Reviewed**: Chose atomic `findOneAndUpdate` predicates + optimistic CAS + optional replica-set transactions (`withOptionalTransaction`) so both standalone local MongoDB instances and production replica sets enforce oversell/double-cancel/capacity safety; isolated Vite `import.meta.env` from Jest via `@/config/env` path mapping; routed Docker Nginx `/api/` internally to `backend:5000`; and used native `<dialog>` and `<form role="search">` semantics.
+- **Verification Discipline**: Every backend endpoint, concurrency race, and frontend flow was tested via `tsc`, `vite build`, `jest`, `seed.js`, and a live local full-stack smoke probe against MongoDB `8.0.8` — identifying and resolving `MongoMemoryServer` startup timeout flakiness, lost-update event edits, stale frontend seat refreshes, and `@types/*` dependency placement.
 
 ### What Was Learned
-- Designing concurrency guarantees with atomic single-document predicates (`findOneAndUpdate`) gives deterministic oversell/double-cancel protection across both standalone local MongoDB instances and production replica sets.
-- Consulting platform-level web standards early (`<dialog>`, native form semantics, `overscroll-behavior`, and explicit non-credential disclosures on visual pass stubs) avoids fragile custom modal/focus-trap code.
+- Designing concurrency guarantees with atomic single-document predicates (`findOneAndUpdate` + CAS retry for capacity updates) prevents overselling, double-cancellation, and lost capacity updates consistently across standalone MongoDB and replica-set deployments.
+- Keeping API contracts minimal (e.g., excluding heavy base64 QR PNG payloads from admin ledger tables and deriving `availableSeats` purely server-side) protects data invariants and reduces unnecessary transfer overhead.
 
 ---
 
-## 11. Known Limitations
+## 12. Known Limitations
 
-- **Live Browser & Docker Daemon Runtime Checks**: Automated Chrome DevTools browser inspection (`chrome_devtools` MCP) could not connect because Chrome remote debugging (`DevToolsActivePort`) was inactive, and Docker Desktop's engine daemon (`dockerDesktopLinuxEngine`) was not running during container verification—so `docker compose up --build` and live browser screenshot capture have not yet been executed on this machine.
+- **Docker Runtime Execution**: `docker compose config --quiet` passed, while `docker compose up --build` has not yet been executed on this machine because Docker Desktop's engine daemon (`dockerDesktopLinuxEngine`) was not running during verification.
 - **SMTP Inbox Delivery Requires Credentials**: Without `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` configured (or `SMTP_ETHEREAL=true`), ticket emails are constructed with full PDF and QR PNG attachments in preview mode (`jsonTransport`) rather than delivered to an external inbox; downloadable PDFs and QR passes remain immediately available in `/my-tickets`.
 - **Pagination**: Event and booking list endpoints currently return full filtered sets suitable for indie/mid-sized catalogs; cursor pagination would be the next step at high catalog scale.
-- **CI/CD**: Automated GitHub Actions workflow files were intentionally omitted per user request.
+- **No Automated CI/CD**: GitHub Actions workflows were intentionally omitted per repository owner request.
